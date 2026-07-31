@@ -14,6 +14,8 @@ set -uo pipefail
 
 AGENTS_HOME="${AGENTS_HOME:-$HOME/.agents}"
 fail=0; warn=0
+TALLY="$(mktemp -t agents-doctor)"
+trap 'rm -f "$TALLY"' EXIT
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 bad()  { printf '  \033[31m✗\033[0m %s\n' "$*"; fail=$((fail+1)); }
 note() { printf '  \033[33m!\033[0m %s\n' "$*"; warn=$((warn+1)); }
@@ -114,53 +116,86 @@ for l in $(find "$HOME/.claude" "$HOME/.codex" "$AGENTS_HOME" -maxdepth 3 -type 
 done
 [ "$broken" = 0 ] && ok "끊긴 링크 없음"
 
-hdr "6. 외부 의존성"
-if command -v agent-browser >/dev/null 2>&1; then
-  cur=$(agent-browser --version 2>/dev/null | awk '{print $NF}')
-  latest=$(npm view agent-browser version 2>/dev/null)
-  if [ -n "$latest" ] && [ "$cur" != "$latest" ]; then
-    note "agent-browser $cur (최신 $latest) — npm i -g agent-browser@latest"
-  else
-    ok "agent-browser $cur"
-  fi
+hdr "6. 외부 의존성 (manifest.json 기준)"
+MANIFEST="$AGENTS_HOME/manifest.json"
+if [ ! -f "$MANIFEST" ]; then
+  bad "manifest.json 없음 — 의존성 검증 불가"
 else
-  bad "agent-browser CLI 없음 — 스킬이 동작하지 않는다: npm i -g agent-browser && agent-browser install"
-fi
+  mq() { python3 -c "
+import json,sys
+m=json.load(open('$MANIFEST'))
+$1" 2>/dev/null; }
 
-if command -v claude >/dev/null 2>&1; then
-  inst=$(claude plugin list 2>/dev/null)
-  for p in typescript-lsp gopls-lsp frontend-design context7 security-guidance; do
-    # 플러그인 블록에서 이름 다음에 나오는 첫 Status 줄을 본다 (설치됐어도 disabled 면 무용)
-    st=$(printf '%s\n' "$inst" | grep -A4 "^  ❯ $p@" | grep -m1 'Status:')
-    case "$st" in
-      *enabled*)  ok "plugin: $p" ;;
-      *disabled*) note "plugin 비활성: $p — claude plugin enable $p@claude-plugins-official" ;;
-      *)          note "plugin 미설치: $p — claude plugin install $p@claude-plugins-official" ;;
-    esac
+  # CLI 바이너리 (brew + npm + go 전부 동일하게 'PATH 에 있는가'로 검사)
+  mq "
+for g in ('brew','npmGlobal','goInstall'):
+    for e in m.get(g,[]):
+        b=e.get('bin')
+        if b: print(g, b, e.get('formula') or e.get('pkg'))" | while read -r grp bin pkg; do
+    [ -z "$bin" ] && continue
+    if command -v "$bin" >/dev/null 2>&1; then
+      printf '  \033[32m✓\033[0m %s\n' "bin: $bin"
+    else
+      printf '  \033[31m✗\033[0m %s\n' "bin 없음: $bin ($grp: $pkg) — agents-bootstrap.sh 실행"
+      echo "FAIL" >> "$TALLY"
+    fi
   done
 
-  # LSP 플러그인은 언어 서버 바이너리가 PATH 에 있어야 동작한다. 없으면 플러그인이 무용지물.
-  printf '%s\n' "$inst" | grep -q "^  ❯ typescript-lsp@" && {
-    command -v typescript-language-server >/dev/null 2>&1 \
-      && ok "lsp bin: typescript-language-server" \
-      || bad "typescript-lsp 플러그인은 있으나 서버 없음 — npm i -g typescript-language-server typescript"
-  }
-  # security-guidance 는 매 턴 도는 Stop diff 리뷰를 꺼둔 상태여야 한다 (커밋/푸시 리뷰는 유지)
-  printf '%s\n' "$inst" | grep -q "^  ❯ security-guidance@" && {
-    python3 - <<'PY' 2>/dev/null && ok "security-guidance: ENABLE_STOP_REVIEW=0" \
-      || note "security-guidance 의 Stop diff 리뷰가 켜져 있다 (매 턴 LLM 호출) — settings.json env 에 ENABLE_STOP_REVIEW=0"
-import json,os,sys
-f=os.path.expanduser("~/.claude/settings.json")
-sys.exit(0 if json.load(open(f)).get("env",{}).get("ENABLE_STOP_REVIEW")=="0" else 1)
-PY
-  }
-  printf '%s\n' "$inst" | grep -q "^  ❯ gopls-lsp@" && {
-    command -v gopls >/dev/null 2>&1 \
-      && ok "lsp bin: gopls" \
-      || bad "gopls-lsp 플러그인은 있으나 서버 없음 — go install golang.org/x/tools/gopls@latest (+ GOPATH/bin 을 PATH 에)"
-  }
+  # agent-browser 는 스킬 본문을 서빙하므로 버전 신선도까지 본다
+  if command -v agent-browser >/dev/null 2>&1; then
+    cur=$(agent-browser --version 2>/dev/null | awk '{print $NF}')
+    latest=$(npm view agent-browser version 2>/dev/null)
+    if [ -n "$latest" ] && [ "$cur" != "$latest" ]; then
+      note "agent-browser $cur (최신 $latest) — npm i -g agent-browser@latest"
+    else
+      ok "agent-browser $cur"
+    fi
+  fi
+
+  if command -v claude >/dev/null 2>&1; then
+    inst=$(claude plugin list 2>/dev/null)
+    for p in $(mq "
+for e in m.get('claudePlugins',[]): print(e['name'])"); do
+      st=$(printf '%s\n' "$inst" | grep -A4 "^  ❯ $p@" | grep -m1 'Status:')
+      case "$st" in
+        *enabled*)  ok "plugin: $p" ;;
+        *disabled*) note "plugin 비활성: $p — claude plugin enable $p@claude-plugins-official" ;;
+        *)          note "plugin 미설치: $p — claude plugin install $p@claude-plugins-official" ;;
+      esac
+    done
+
+    # manifest 의 claudeEnv 가 settings.json 에 반영돼 있는가
+    mq "
+for k,v in m.get('claudeEnv',{}).items(): print(k,v)" | while read -r k v; do
+      [ -z "$k" ] && continue
+      have=$(python3 -c "
+import json,os
+f=os.path.expanduser('~/.claude/settings.json')
+try: print(json.load(open(f)).get('env',{}).get('$k',''))
+except Exception: print('')" 2>/dev/null)
+      if [ "$have" = "$v" ]; then printf '  \033[32m✓\033[0m %s\n' "env: $k=$v"
+      else printf '  \033[33m!\033[0m %s\n' "env 불일치: $k (기대 $v, 실제 '${have:-없음}') — agents-bootstrap.sh 실행"; fi
+    done
+  fi
+
+  # 하네스가 소유한 훅 스크립트가 실행 가능한가
+  for h in "$AGENTS_HOME"/hooks/*.sh; do
+    [ -e "$h" ] || continue
+    [ -x "$h" ] && ok "hook: $(basename "$h")" || bad "hook 실행권한 없음: $h — chmod +x"
+  done
+
+  if command -v codex >/dev/null 2>&1; then
+    have=$(codex mcp list 2>/dev/null)
+    for n in $(mq "
+for e in m.get('codexMcp',[]): print(e['name'])"); do
+      printf '%s\n' "$have" | grep -q "^$n " && ok "codex mcp: $n" || note "codex mcp 미등록: $n — agents-bootstrap.sh 실행"
+    done
+  fi
 fi
 
 hdr "결과"
+# grep -c 는 매치가 없으면 0 을 출력하고 exit 1 이라, || echo 0 을 붙이면 "0\n0" 이 된다
+sub=$(grep -c FAIL "$TALLY" 2>/dev/null); sub=${sub:-0}
+fail=$((fail + sub))
 if [ "$fail" -gt 0 ]; then printf '  \033[31m실패 %d건\033[0m, 경고 %d건\n\n' "$fail" "$warn"; exit 1; fi
 printf '  \033[32m정상\033[0m (경고 %d건)\n\n' "$warn"
