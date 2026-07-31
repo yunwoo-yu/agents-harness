@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 새 머신에 이 하네스를 재현한다. 멱등: 몇 번을 돌려도 안전하다.
 #
-#   git clone <repo> ~/.agents && bash ~/.agents/bin/agents-bootstrap.sh
+#   git clone git@github.com:yunwoo-yu/agents-harness.git ~/.agents && bash ~/.agents/bin/agents-bootstrap.sh
 #
 #   --dry-run     무엇을 할지만 출력
 #   --skip-deps   외부 의존성 설치를 건너뛰고 배선(링크/설정)만 한다

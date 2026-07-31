@@ -37,7 +37,7 @@
 ## 새 맥에서 재현
 
 ```bash
-git clone <이 저장소> ~/.agents
+git clone git@github.com:yunwoo-yu/agents-harness.git ~/.agents
 bash ~/.agents/bin/agents-bootstrap.sh
 ```
 
