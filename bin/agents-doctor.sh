@@ -2,7 +2,11 @@
 # 하네스 무결성 검증. 실패가 있으면 exit 1.
 # macOS 기본 bash 3.2 + BSD coreutils 호환 (mapfile / readlink -f 미사용).
 #
-#   agents-doctor.sh
+#   agents-doctor.sh [--quick] [--quiet]
+#
+#   --quick   네트워크·외부 CLI 를 호출하는 검사(6번)를 건너뛴다. 로컬 무결성만.
+#             SessionStart 훅처럼 매번 도는 자리에서 쓴다.
+#   --quiet   실패가 없으면 아무것도 출력하지 않는다. exit code 로만 알린다.
 #
 # 검사 항목
 #   1. 단일 원천 파일/디렉토리 존재
@@ -10,16 +14,29 @@
 #   3. 각 툴의 스킬이 ~/.agents/skills 로의 심볼릭 링크인가 (사본 = drift 위험)
 #   4. 지시문 배선 (CLAUDE.md import, ~/.codex/AGENTS.md 링크)
 #   5. 끊긴 심볼릭 링크 전수 검사
+#   6. 외부 의존성 (manifest.json 기준) — --quick 시 생략
 set -uo pipefail
 
 AGENTS_HOME="${AGENTS_HOME:-$HOME/.agents}"
+QUICK=0; QUIET=0
+for a in "$@"; do
+  case "$a" in
+    --quick) QUICK=1 ;;
+    --quiet) QUIET=1 ;;
+    *) printf ' 알 수 없는 옵션: %s\n' "$a" >&2; exit 2 ;;
+  esac
+done
 fail=0; warn=0
+
+# --quiet 는 출력을 버퍼에 모았다가 실패가 있을 때만 흘린다.
+OUT="$(mktemp -t agents-doctor-out)"
+emit() { if [ "$QUIET" = 1 ]; then printf "$@" >> "$OUT"; else printf "$@"; fi; }
 TALLY="$(mktemp -t agents-doctor)"
-trap 'rm -f "$TALLY"' EXIT
-ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
-bad()  { printf '  \033[31m✗\033[0m %s\n' "$*"; fail=$((fail+1)); }
-note() { printf '  \033[33m!\033[0m %s\n' "$*"; warn=$((warn+1)); }
-hdr()  { printf '\n\033[1m%s\033[0m\n' "$*"; }
+trap 'rm -f "$TALLY" "$OUT"' EXIT
+ok()   { emit '  \033[32m✓\033[0m %s\n' "$*"; }
+bad()  { emit '  \033[31m✗\033[0m %s\n' "$*"; fail=$((fail+1)); }
+note() { emit '  \033[33m!\033[0m %s\n' "$*"; warn=$((warn+1)); }
+hdr()  { emit '\n\033[1m%s\033[0m\n' "$*"; }
 
 # 심볼릭 링크를 실제 경로로 해석 (상대/절대 링크 모두). 실패 시 빈 문자열.
 resolve() {
@@ -126,6 +143,18 @@ except Exception: pass" 2>/dev/null)
   esac
 fi
 
+# 에이전트 툴은 비대화형 셸을 쓴다. PATH 배선이 .zshrc 에만 있으면 에이전트에게 안 보이고,
+# LSP 플러그인이 조용히 무용지물이 된다 (gopls 로 실제 발생했던 회귀).
+ZE="$HOME/.zshenv"
+if [ -f "$ZE" ] && grep -q '^# >>> agents-harness >>>' "$ZE"; then
+  ok "~/.zshenv 관리 블록 있음"
+  if grep -q 'go env GOPATH' "$HOME/.zshrc" 2>/dev/null; then
+    note "~/.zshrc 에 Go PATH 가 남아 있다 (중복) — .zshenv 로 일원화할 것"
+  fi
+else
+  bad "~/.zshenv 에 하네스 관리 블록 없음 — agents-bootstrap.sh 실행 (비대화형 셸에서 PATH 누락)"
+fi
+
 CA="$HOME/.codex/AGENTS.md"
 if [ -L "$CA" ] && [ -e "$CA" ]; then
   [ "$(resolve "$CA")" = "$AGENTS_HOME/AGENTS.md" ] \
@@ -142,11 +171,15 @@ for l in $(find "$HOME/.claude" "$HOME/.codex" "$AGENTS_HOME" -maxdepth 3 -type 
 done
 [ "$broken" = 0 ] && ok "끊긴 링크 없음"
 
-hdr "6. 외부 의존성 (manifest.json 기준)"
 MANIFEST="$AGENTS_HOME/manifest.json"
-if [ ! -f "$MANIFEST" ]; then
+if [ "$QUICK" = 1 ]; then
+  hdr "6. 외부 의존성"
+  note "--quick: 네트워크·외부 CLI 검사 생략 (전체 검사는 agents-doctor.sh)"
+elif [ ! -f "$MANIFEST" ]; then
+  hdr "6. 외부 의존성 (manifest.json 기준)"
   bad "manifest.json 없음 — 의존성 검증 불가"
 else
+  hdr "6. 외부 의존성 (manifest.json 기준)"
   mq() { python3 -c "
 import json,sys
 m=json.load(open('$MANIFEST'))
@@ -160,9 +193,9 @@ for g in ('brew','npmGlobal','goInstall'):
         if b: print(g, b, e.get('formula') or e.get('pkg'))" | while read -r grp bin pkg; do
     [ -z "$bin" ] && continue
     if command -v "$bin" >/dev/null 2>&1; then
-      printf '  \033[32m✓\033[0m %s\n' "bin: $bin"
+      emit '  \033[32m✓\033[0m %s\n' "bin: $bin"
     else
-      printf '  \033[31m✗\033[0m %s\n' "bin 없음: $bin ($grp: $pkg) — agents-bootstrap.sh 실행"
+      emit '  \033[31m✗\033[0m %s\n' "bin 없음: $bin ($grp: $pkg) — agents-bootstrap.sh 실행"
       echo "FAIL" >> "$TALLY"
     fi
   done
@@ -199,8 +232,8 @@ import json,os
 f=os.path.expanduser('~/.claude/settings.json')
 try: print(json.load(open(f)).get('env',{}).get('$k',''))
 except Exception: print('')" 2>/dev/null)
-      if [ "$have" = "$v" ]; then printf '  \033[32m✓\033[0m %s\n' "env: $k=$v"
-      else printf '  \033[33m!\033[0m %s\n' "env 불일치: $k (기대 $v, 실제 '${have:-없음}') — agents-bootstrap.sh 실행"; fi
+      if [ "$have" = "$v" ]; then emit '  \033[32m✓\033[0m %s\n' "env: $k=$v"
+      else emit '  \033[33m!\033[0m %s\n' "env 불일치: $k (기대 $v, 실제 '${have:-없음}') — agents-bootstrap.sh 실행"; fi
     done
   fi
 
@@ -223,5 +256,12 @@ hdr "결과"
 # grep -c 는 매치가 없으면 0 을 출력하고 exit 1 이라, || echo 0 을 붙이면 "0\n0" 이 된다
 sub=$(grep -c FAIL "$TALLY" 2>/dev/null); sub=${sub:-0}
 fail=$((fail + sub))
-if [ "$fail" -gt 0 ]; then printf '  \033[31m실패 %d건\033[0m, 경고 %d건\n\n' "$fail" "$warn"; exit 1; fi
-printf '  \033[32m정상\033[0m (경고 %d건)\n\n' "$warn"
+if [ "$fail" -gt 0 ]; then
+  emit '  \033[31m실패 %d건\033[0m, 경고 %d건\n\n' "$fail" "$warn"
+  # --quiet 이어도 실패는 반드시 보여준다
+  [ "$QUIET" = 1 ] && cat "$OUT"
+  exit 1
+fi
+emit '  \033[32m정상\033[0m (경고 %d건)\n\n' "$warn"
+# --quiet + 정상 = 무출력. 훅 자리에서 소음을 내지 않는다.
+exit 0

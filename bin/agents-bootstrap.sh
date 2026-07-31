@@ -75,14 +75,42 @@ for e in m.get('goInstall',[]): print(e['pkg'], e['bin'] or '-')" | while read -
       if [ "$bin" != "-" ] && [ -x "$GOBIN/$bin" ]; then ok "go $bin (이미 있음)"
       else wr "go install $pkg"; run go install "$pkg"; fi
     done
-    case ":$PATH:" in
-      *":$GOBIN:"*) ok "PATH 에 $GOBIN 있음" ;;
-      *) wr "$GOBIN 이 PATH 에 없다 — 셸 rc 에 추가 필요:"
-         printf '        export PATH="$(go env GOPATH)/bin:$PATH"\n' ;;
-    esac
   else
     wr "Go 툴체인 없음 — gopls 건너뜀 (Go 작업 안 하면 무시해도 된다)"
   fi
+fi
+
+hdr "1b. 셸 환경 (~/.zshenv)"
+# 에이전트 툴은 비대화형 셸을 쓴다. .zshrc 에 둔 PATH 는 에이전트에게 보이지 않으므로
+# 하네스가 .zshenv 의 관리 블록을 소유한다. 마커 밖의 사용자 내용은 건드리지 않는다.
+ZSHENV="$HOME/.zshenv"
+BLOCK_SRC="$AGENTS_HOME/templates/zshenv-block.sh"
+BEGIN="# >>> agents-harness >>>"
+END="# <<< agents-harness <<<"
+if [ ! -f "$BLOCK_SRC" ]; then
+  er "템플릿 없음: $BLOCK_SRC"
+elif [ "$DRY" = 1 ]; then
+  sk "[dry] ~/.zshenv 관리 블록 주입"
+else
+  AGENTS_BLOCK_SRC="$BLOCK_SRC" AGENTS_ZSHENV="$ZSHENV" \
+  AGENTS_BEGIN="$BEGIN" AGENTS_END="$END" python3 <<'PY'
+import os, pathlib, re
+src   = pathlib.Path(os.environ["AGENTS_BLOCK_SRC"]).read_text()
+dst   = pathlib.Path(os.environ["AGENTS_ZSHENV"])
+begin, end = os.environ["AGENTS_BEGIN"], os.environ["AGENTS_END"]
+block = f"{begin}\n{src.rstrip()}\n{end}\n"
+cur   = dst.read_text() if dst.exists() else ""
+pat   = re.compile(re.escape(begin) + r".*?" + re.escape(end) + r"\n?", re.S)
+if pat.search(cur):
+    new = pat.sub(block, cur)
+    msg = "관리 블록 갱신" if new != cur else "변경 없음"
+else:
+    new = (cur.rstrip() + "\n\n" if cur.strip() else "") + block
+    msg = "관리 블록 추가"
+if new != cur:
+    dst.write_text(new)
+print(f"  \033[32m✓\033[0m ~/.zshenv {msg}")
+PY
 fi
 
 hdr "2. 스킬·지시문 배선"
@@ -134,6 +162,18 @@ cur.setdefault("env", {})
 for k, v in tpl["env"].items():
     if cur["env"].get(k) != v:
         cur["env"][k] = v; changed.append(f"env.{k}")
+
+# permissions.allow: 합집합. 머신에서 추가한 항목을 지우지 않는다.
+# 순서는 안정적으로 유지한다 (템플릿 순서 우선, 그 뒤 머신 로컬 추가분).
+tpl_allow = tpl.get("permissions", {}).get("allow", [])
+if tpl_allow:
+    cur.setdefault("permissions", {})
+    have = cur["permissions"].get("allow", [])
+    merged = tpl_allow + [x for x in have if x not in tpl_allow]
+    if merged != have:
+        cur["permissions"]["allow"] = merged
+        added = [x for x in tpl_allow if x not in have]
+        changed.append(f"permissions.allow(+{len(added)})")
 
 dst.write_text(json.dumps(cur, indent=2, ensure_ascii=False) + "\n")
 print("  \033[32m✓\033[0m settings.json " + ("갱신: " + ", ".join(changed) if changed else "변경 없음"))

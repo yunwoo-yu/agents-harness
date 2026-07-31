@@ -11,7 +11,8 @@
 ├── skills/                # Agent Skills 표준. <name>/SKILL.md
 ├── manifest.json          # 외부 의존성 단일 선언 (brew/npm/go/plugin/mcp/env)
 ├── hooks/                 # 하네스가 소유하는 훅 스크립트
-│   └── cmux-notify.sh
+│   ├── cmux-notify.sh
+│   └── doctor-sessionstart.sh  # 세션 시작 시 무결성 검사. 실패할 때만 알린다
 ├── bin/
 │   ├── agents-bootstrap.sh     # 새 머신 재현 (클론 후 1커맨드, 멱등)
 │   ├── agents-link.sh          # 툴별 링크 생성/복구 (멱등)
@@ -19,7 +20,8 @@
 │   └── agents-init-project.sh  # 레포에 하네스 골격 생성
 └── templates/
     ├── claude-CLAUDE.md        # ~/.claude/CLAUDE.md 초기값
-    ├── claude-settings.json    # settings.json 조각 (경로 플레이스홀더)
+    ├── claude-settings.json    # settings.json 조각 (훅·env·permissions)
+    ├── zshenv-block.sh         # ~/.zshenv 관리 블록 (비대화형 셸 PATH)
     └── project/                # 신규 레포용 템플릿
 ```
 
@@ -49,6 +51,11 @@ bash ~/.agents/bin/agents-bootstrap.sh
 4. `~/.claude/settings.json` 에 훅·env **병합** — 덮어쓰지 않는다. `model`, `effortLevel`,
    `tui` 같은 개인 취향 키는 보존되고 하네스 소유 키만 갱신된다
 5. Claude 플러그인 설치, 6. Codex MCP 등록, 7. `agents-doctor.sh` 로 검증
+
+**에이전트가 쓰는 PATH 는 `.zshrc` 가 아니라 `~/.zshenv` 에 둔다.** 에이전트 툴(Claude Code
+Bash, LSP 플러그인)은 비대화형 셸을 쓰는데 `.zshrc` 는 대화형 전용이라 안 읽힌다. 이 차이로
+`gopls` 가 설치돼 있는데도 `gopls-lsp` 플러그인이 몇 주간 무용지물이던 회귀가 있었다.
+부트스트랩이 `templates/zshenv-block.sh` 를 마커 사이에 멱등 주입하고, doctor 가 존재를 검사한다.
 
 **머신 종속 값은 하드코딩하지 않는다.** `rtk` 경로는 `command -v` 로,
 하네스 경로는 `$AGENTS_HOME` 으로 부트스트랩이 해당 머신 값을 채운다

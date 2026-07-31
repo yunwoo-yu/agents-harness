@@ -1,5 +1,5 @@
 {
-  "_comment": "하네스가 소유하는 ~/.claude/settings.json 조각. agents-bootstrap.sh 가 {{AGENTS_HOME}} 를 해당 머신 값으로 치환한 뒤 기존 settings.json 에 병합한다(덮어쓰지 않음). model/effortLevel/tui 같은 개인 취향 키는 여기 넣지 말 것 — 머신마다 다를 수 있다.",
+  "_comment": "하네스가 소유하는 ~/.claude/settings.json 조각. agents-bootstrap.sh 가 {{AGENTS_HOME}} 를 해당 머신 값으로 치환한 뒤 기존 settings.json 에 병합한다(덮어쓰지 않음). model/effortLevel/tui 같은 개인 취향 키는 여기 넣지 말 것 — 머신마다 다를 수 있다. permissions.allow 는 합집합 병합이라 머신에서 추가한 항목이 보존된다.",
   "hooks": {
     "PreToolUse": [
       {
@@ -15,12 +15,57 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Task",
+        "matcher": "Task|Bash",
         "hooks": [{ "type": "command", "command": "{{AGENTS_HOME}}/hooks/cmux-notify.sh" }]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact",
+        "hooks": [{ "type": "command", "command": "{{AGENTS_HOME}}/hooks/doctor-sessionstart.sh" }]
       }
     ]
   },
   "env": {
     "ENABLE_STOP_REVIEW": "0"
+  },
+  "permissions": {
+    "allow": [
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git show:*)",
+      "Bash(git branch:*)",
+      "Bash(git remote:*)",
+      "Bash(git stash list:*)",
+      "Bash(rtk gain:*)",
+      "Bash(rtk discover:*)",
+      "Bash(npm test:*)",
+      "Bash(npm run test:*)",
+      "Bash(npm run typecheck:*)",
+      "Bash(npm run type-check:*)",
+      "Bash(npm run lint:*)",
+      "Bash(npm run build:*)",
+      "Bash(pnpm test:*)",
+      "Bash(pnpm typecheck:*)",
+      "Bash(pnpm lint:*)",
+      "Bash(pnpm build:*)",
+      "Bash(yarn test:*)",
+      "Bash(vitest:*)",
+      "Bash(jest:*)",
+      "Bash(pytest:*)",
+      "Bash(tsc --noEmit:*)",
+      "Bash(eslint:*)",
+      "Bash(biome check:*)",
+      "Bash(ruff check:*)",
+      "Bash(go test:*)",
+      "Bash(go build:*)",
+      "Bash(go vet:*)",
+      "Bash(cargo test:*)",
+      "Bash(cargo check:*)",
+      "Bash(agent-browser:*)",
+      "Bash(bash ~/.agents/bin/agents-doctor.sh:*)",
+      "Bash(bash ~/.agents/bin/agents-link.sh:*)"
+    ]
   }
 }
