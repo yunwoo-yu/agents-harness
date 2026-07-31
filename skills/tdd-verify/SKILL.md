@@ -30,24 +30,30 @@ AI는 비결정적 함수다. `/tdd-green`에서 테스트를 통과했더라도
 ## 규칙
 
 1. **코드를 수정하지 않는다.** 검증만 수행한다.
-2. **모든 게이트를 실행한다.** 하나라도 빠뜨리지 않는다.
+2. **게이트 하나가 실패해도 나머지를 전부 실행한다.** 첫 실패에서 멈추지 않는다.
+   타입 에러 때문에 테스트 결과를 못 보면 복귀-재실행 왕복이 늘어난다.
+   한 번에 전체 그림을 만들어 유저가 우선순위를 정할 수 있게 한다.
+   (빌드가 타입 체크에 의존해 실행 자체가 불가능한 경우처럼, 선행 게이트 실패로
+   실행이 불가능한 항목은 `SKIP` 으로 표기하고 이유를 적는다.)
 3. **실패 시 구체적인 에러를 보고한다.** 어떤 게이트에서 무슨 에러가 났는지 명확히 알려 다음에 `/tdd-green` 또는 `/tdd-refactor`로 안전하게 복귀할 수 있게 한다.
 4. **최종 하네스임을 유지한다.** 이 단계를 `/tdd-green`의 대체 루프로 사용하지 않는다.
+5. **없는 게이트는 없다고 보고한다.** 프로젝트에 린터가 없으면 `N/A` 로 적는다.
+   조용히 빼면 통과한 것처럼 읽힌다. 검증 수단 자체가 없다면 그 사실이 가장 중요한 보고다.
 
 ## 결과 형식
 
 ```text
 ## Verify Results
 
-| Gate       | Status | Details          |
-|------------|--------|------------------|
-| Type Check | PASS   | No errors        |
-| Lint       | PASS   | No warnings      |
-| Format     | PASS   | All formatted    |
-| Tests      | PASS   | 42 passed        |
-| Build      | PASS   | Build successful |
+| Gate       | Status | Details                          |
+|------------|--------|----------------------------------|
+| Type Check | FAIL   | src/cart.ts:42 TS2345            |
+| Lint       | PASS   | No warnings                      |
+| Format     | N/A    | 포맷터 설정 없음                  |
+| Tests      | FAIL   | 2 failed / 40 passed             |
+| Build      | SKIP   | 타입 체크 실패로 실행 불가         |
 
-Overall: PASS
+Overall: FAIL — /tdd-green 으로 복귀
 ```
 
 ## 파이프라인

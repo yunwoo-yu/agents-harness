@@ -77,6 +77,8 @@ bash ~/.agents/bin/agents-init-project.sh    # 현재 레포에 골격 생성
 | `context7` | MCP | 버전별 최신 문서. 환각 억제. 스키마는 런타임 해석이라 항시 0토큰 |
 | `agent-browser` | CLI+스킬 | 브라우저. Claude/Codex 공통 |
 | `security-guidance` | 훅 | 편집 시 regex 경고(LLM 미사용) + 커밋/푸시 시 LLM 리뷰. 훅 전용이라 항시 0토큰 |
+| `commit-commands` | 커맨드 | `/commit`. `tdd-cycle` 파이프라인의 마지막 단계. 항시 0토큰 |
+| `claude-md-management` | 스킬 | CLAUDE.md 품질 감사. 레포 지시문이 상시 로드로 비대해지는 것을 막는다. 항시 0토큰 |
 
 > LSP 플러그인은 **언어 서버 바이너리가 PATH 에 있어야** 동작한다. 없으면 플러그인이 조용히 무용지물이 된다.
 > `npm i -g typescript-language-server typescript`, `go install golang.org/x/tools/gopls@latest` (+ `$(go env GOPATH)/bin` 을 PATH 에).
@@ -95,7 +97,26 @@ bash ~/.agents/bin/agents-init-project.sh    # 현재 레포에 골격 생성
 | `github` MCP | `gh` CLI + rtk 조합이 더 저렴. MCP 스키마 비용만 추가됨 |
 | `playwright`, `chrome-devtools-mcp`, `browser-use` | agent-browser + claude-in-chrome 과 3~5중 중복. `rules/browser.md` 참조 |
 | `pyright-lsp` | Python 프로젝트 없음. 생기면 추가 |
-| `commit-commands` | 기본 동작으로 충분 |
+| `superpowers` | TDD 스킬 세트. `SessionStart` 훅이 `using-superpowers` 전문(3.1KB)을 매 세션·`/clear`·`/compact` 마다 주입한다 — 글로벌 상시 로드가 4.3KB 인데 +72%. 파일 234개. 무엇보다 **턴당 산출물 1개** 라는 이쪽 `tdd-*` 의 구조적 강제가 없고, 한 턴 안의 규칙·설득으로 대체한다. 대신 **내용 6가지를 흡수**했다(아래) |
+| `mattpocock-skills` | TDD 스킬 자체는 좋으나 `/setup-matt-pocock-skills` 로 레포마다 이슈 트래커·라벨 설정을 요구하고, triage → to-spec → to-tickets → implement 워크플로 전체를 받는 전제라 부분 채택이 어렵다. **seams·동어반복·수직 슬라이싱 개념을 흡수**했다 |
+| `feature-dev` | explore → architect → implement → review 7단계. TDD 가 아니라 별개 워크플로라 `tdd-cycle` 과 진입점이 겹친다. 두 개를 두면 어느 쪽을 쓸지가 매번 비결정적이 된다 |
+
+## tdd-* 스킬이 외부에서 흡수한 것
+
+통째 교체 대신 내용만 가져왔다 (2026-08 조사). 원본은 위 "의도적으로 설치하지 않은 것" 참조.
+
+| 흡수한 것 | 어디로 | 출처 |
+|---|---|---|
+| 수직 슬라이싱 — AC 를 몰아쓰지 않고 하나씩 | `tdd-red`, `tdd-cycle` | mattpocock, superpowers 양쪽 |
+| seam 합의 — 테스트 경계를 spec 에서 정한다 | `tdd-spec`, `tdd-red` | mattpocock |
+| RED 검증 강화 — error 아닌 fail, 예상한 메시지, 오타 아닌 기능 부재 | `tdd-red` | superpowers |
+| 동어반복 테스트 안티패턴 | `tdd-red` | mattpocock |
+| 합리화 반박표 — TDD 우회 시도 차단 | `tdd-cycle` | superpowers |
+| Good/Bad 코드 예시 쌍 | `tdd-red`, `tdd-green` | 양쪽 |
+
+**갈아끼우지 않은 이유**: `tdd-*` 6개의 핵심은 턴 경계로 산출물을 물리적으로 분리한 것
+(`/tdd-red` 는 프로덕션 코드를, `/tdd-green` 은 테스트를 못 건드린다). 외부 스킬은 같은 목표를
+한 턴 안의 규칙과 설득으로 달성하려 하므로 강제력이 약하다. 구조는 유지하고 내용만 가져왔다.
 
 ## 규칙
 

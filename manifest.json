@@ -21,7 +21,9 @@
     { "name": "gopls-lsp", "why": "Go 동일" },
     { "name": "frontend-design", "why": "프론트 UI 구현 품질. 항시 78토큰" },
     { "name": "context7", "why": "버전별 최신 문서 MCP. 항시 0토큰" },
-    { "name": "security-guidance", "why": "편집 시 regex 경고 + 커밋/푸시 LLM 리뷰. 훅 전용" }
+    { "name": "security-guidance", "why": "편집 시 regex 경고 + 커밋/푸시 LLM 리뷰. 훅 전용" },
+    { "name": "commit-commands", "why": "/commit. tdd-cycle 파이프라인의 마지막 단계. 항시 0토큰" },
+    { "name": "claude-md-management", "why": "CLAUDE.md 품질 감사(/revise-claude-md). 상시 로드 비대화 방지. 항시 0토큰" }
   ],
 
   "claudeEnv": {

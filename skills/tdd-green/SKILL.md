@@ -19,19 +19,42 @@ description: Write minimal production code to make failing tests pass (Green pha
 4. **구현 방법은 AI가 선택한다.** 유저가 How를 지정하지 않았다면, 맥락에 맞는 최적의 방법을 스스로 찾는다.
 5. **테스트가 잘못된 것 같으면 질문한다.** 테스트를 임의로 수정하지 말고 유저에게 확인한다.
 
+## 최소 구현이란
+
+```typescript
+// 좋음 — 테스트를 통과시키는 데 필요한 것만
+async function retryOperation<T>(fn: () => Promise<T>): Promise<T> {
+  for (let i = 0; i < 3; i++) {
+    try { return await fn(); } catch (e) { if (i === 2) throw e; }
+  }
+  throw new Error('unreachable');
+}
+
+// 나쁨 — 테스트가 요구하지 않은 옵션을 미리 만든다 (YAGNI)
+async function retryOperation<T>(
+  fn: () => Promise<T>,
+  options?: { maxRetries?: number; backoff?: 'linear' | 'exponential'; onRetry?: (n: number) => void }
+): Promise<T> { /* ... */ }
+```
+
 ## 워크플로우
 
 ```
 1. 실패하는 테스트 파일 읽기
 2. 기존 프로덕션 코드 확인
 3. 최소 구현 작성
-4. 관련 테스트 파일만 실행 → 새로 작성된 테스트가 PASS인지 확인 (전체 스위트 검증은 /tdd-verify에서 수행)
-5. 결과를 유저에게 보고
+4. 관련 테스트 파일 실행 → 새 테스트 PASS 확인
+5. 이번 변경이 닿는 범위의 기존 테스트 실행 → 회귀 없음 확인
+6. 결과를 유저에게 보고 (남은 슬라이스가 있으면 /tdd-red 로 돌아간다)
 ```
 
 ## 검증 게이트
 
-- 관련 테스트: **모두 PASS**
+- 새 테스트: **PASS**
+- **기존 테스트: 회귀 없음.** 이번 구현이 건드린 모듈의 테스트를 함께 돌린다.
+  전체 스위트는 `/tdd-verify` 가 맡지만, 회귀를 여기서 잡지 못하면 리팩터링이
+  얹힌 뒤에 발견돼서 원인 분리가 어려워진다.
+- 출력이 깨끗한지 본다. 통과했더라도 새로 생긴 경고·에러 로그는 신호다.
 
 PASS하지 않으면 구현을 수정한다. 테스트를 수정하지 않는다.
 
