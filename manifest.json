@@ -9,7 +9,7 @@
   "npmGlobal": [
     { "pkg": "agent-browser", "bin": "agent-browser", "why": "브라우저 자동화. Claude/Codex 공통 스킬", "postInstall": "agent-browser install" },
     { "pkg": "typescript-language-server", "bin": "typescript-language-server", "why": "typescript-lsp 플러그인이 요구" },
-    { "pkg": "typescript", "bin": null, "why": "typescript-language-server 의 피어 의존" }
+    { "pkg": "typescript", "bin": "tsc", "why": "typescript-language-server 의 피어 의존. 바이너리명이 패키지명과 달라 tsc 로 검사한다" }
   ],
 
   "goInstall": [
