@@ -97,9 +97,35 @@ if [ -f "$CM" ]; then
   else
     bad "CLAUDE.md 에 '@~/.agents/AGENTS.md' import 없음"
   fi
+  # `rtk init -g` 는 CLAUDE.md 에 @RTK.md 를 덧붙이고 ~/.claude/RTK.md 를 재생성한다.
+  # 하네스는 rules/rtk.md 를 이미 import 하므로 같은 내용이 두 번 로드된다 — 재발하는 회귀다.
+  if grep -q '^@RTK\.md' "$CM"; then
+    note "CLAUDE.md 에 @RTK.md 중복 import (rtk init -g 가 다시 붙였다) — 해당 줄 삭제"
+  else
+    ok "rtk 문서 import 중복 없음"
+  fi
+  [ -f "$HOME/.claude/RTK.md" ] && note "~/.claude/RTK.md 재생성됨 — rules/rtk.md 와 중복이니 삭제"
 else
   bad "없음: $CM"
 fi
+
+# rtk 훅은 bare 형태여야 한다. 절대경로면 rtk 자기진단이 '훅 없음' 으로 오판하고 머신 종속이 된다.
+if [ -f "$HOME/.claude/settings.json" ]; then
+  rtkcmd=$(python3 -c "
+import json,os
+try:
+    d=json.load(open(os.path.expanduser('~/.claude/settings.json')))
+    for s in d.get('hooks',{}).get('PreToolUse',[]):
+        for h in s.get('hooks',[]):
+            if 'rtk hook' in h.get('command',''): print(h['command'])
+except Exception: pass" 2>/dev/null)
+  case "$rtkcmd" in
+    "rtk hook claude") ok "rtk 훅: bare 형태" ;;
+    "")                note "rtk PreToolUse 훅 없음 — agents-bootstrap.sh 실행" ;;
+    *)                 note "rtk 훅이 절대경로다 ('$rtkcmd') — 'rtk hook claude' 로 바꿀 것 (머신 종속 + rtk 자기진단 오판)" ;;
+  esac
+fi
+
 CA="$HOME/.codex/AGENTS.md"
 if [ -L "$CA" ] && [ -e "$CA" ]; then
   [ "$(resolve "$CA")" = "$AGENTS_HOME/AGENTS.md" ] \

@@ -104,17 +104,16 @@ else
 fi
 
 hdr "4. Claude Code 설정 병합"
-RTK_BIN="$(command -v rtk 2>/dev/null || echo rtk)"
 if [ "$DRY" = 1 ]; then
-  sk "[dry] settings.json 에 hooks/env 병합 (rtk=$RTK_BIN)"
+  sk "[dry] settings.json 에 hooks/env 병합"
 else
-  AGENTS_HOME="$AGENTS_HOME" RTK_BIN="$RTK_BIN" python3 <<'PY'
+  AGENTS_HOME="$AGENTS_HOME" python3 <<'PY'
 import json, os, pathlib, shutil, datetime
 home = pathlib.Path.home()
-agents = os.environ["AGENTS_HOME"]; rtk = os.environ["RTK_BIN"]
+agents = os.environ["AGENTS_HOME"]
 tpl_path = pathlib.Path(agents) / "templates/claude-settings.json"
 dst = home / ".claude/settings.json"
-raw = tpl_path.read_text().replace("{{AGENTS_HOME}}", agents).replace("{{RTK}}", rtk)
+raw = tpl_path.read_text().replace("{{AGENTS_HOME}}", agents)
 tpl = json.loads(raw); tpl.pop("_comment", None)
 
 cur = {}
@@ -138,7 +137,6 @@ for k, v in tpl["env"].items():
 
 dst.write_text(json.dumps(cur, indent=2, ensure_ascii=False) + "\n")
 print("  \033[32m✓\033[0m settings.json " + ("갱신: " + ", ".join(changed) if changed else "변경 없음"))
-print(f"    rtk={rtk}")
 PY
 fi
 

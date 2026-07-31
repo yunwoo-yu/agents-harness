@@ -1,10 +1,10 @@
 {
-  "_comment": "하네스가 소유하는 ~/.claude/settings.json 조각. agents-bootstrap.sh 가 플레이스홀더를 해당 머신 값으로 치환한 뒤 기존 settings.json 에 병합한다(덮어쓰지 않음). model/effortLevel/tui 같은 개인 취향 키는 여기 넣지 말 것 — 머신마다 다를 수 있다.",
+  "_comment": "하네스가 소유하는 ~/.claude/settings.json 조각. agents-bootstrap.sh 가 {{AGENTS_HOME}} 를 해당 머신 값으로 치환한 뒤 기존 settings.json 에 병합한다(덮어쓰지 않음). model/effortLevel/tui 같은 개인 취향 키는 여기 넣지 말 것 — 머신마다 다를 수 있다.",
   "hooks": {
     "PreToolUse": [
       {
         "matcher": "Bash",
-        "hooks": [{ "type": "command", "command": "{{RTK}} hook claude" }]
+        "hooks": [{ "type": "command", "command": "rtk hook claude" }]
       }
     ],
     "Stop": [
