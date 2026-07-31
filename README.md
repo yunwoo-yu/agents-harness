@@ -47,17 +47,22 @@ bash ~/.agents/bin/agents-init-project.sh    # 현재 레포에 골격 생성
 | `frontend-design` | 스킬 | Next.js 프로젝트용. 항시 78토큰 / 호출 시 2.4k |
 | `context7` | MCP | 버전별 최신 문서. 환각 억제. 스키마는 런타임 해석이라 항시 0토큰 |
 | `agent-browser` | CLI+스킬 | 브라우저. Claude/Codex 공통 |
+| `security-guidance` | 훅 | 편집 시 regex 경고(LLM 미사용) + 커밋/푸시 시 LLM 리뷰. 훅 전용이라 항시 0토큰 |
 
 > LSP 플러그인은 **언어 서버 바이너리가 PATH 에 있어야** 동작한다. 없으면 플러그인이 조용히 무용지물이 된다.
 > `npm i -g typescript-language-server typescript`, `go install golang.org/x/tools/gopls@latest` (+ `$(go env GOPATH)/bin` 을 PATH 에).
 > `agents-doctor.sh` 가 이 상태를 검사한다.
+
+> `security-guidance` 는 레이어를 환경변수로 끌 수 있다. `~/.claude/settings.json` 의 `env` 에서
+> **`ENABLE_STOP_REVIEW=0`** 으로 매 턴 도는 Stop diff 리뷰만 껐다. regex 경고(무료)와
+> 커밋/푸시 리뷰(실제로 필요한 시점에만 발동, `asyncRewake` 라 비블로킹)는 켜둔 상태다.
+> 전체 킬 스위치는 `SECURITY_GUIDANCE_DISABLE=1`.
 
 **의도적으로 설치하지 않은 것**
 
 | 후보 | 이유 |
 |---|---|
 | `code-review`, `code-simplifier`, `claude-security` | 빌트인 `/code-review`, `/simplify`, `/security-review` 와 중복 |
-| `security-guidance` | Stop 훅마다 LLM diff 리뷰 → 매 턴 모델 호출. rtk 로 토큰 아끼는 방향과 정면 충돌. `/security-review` 로 대체 |
 | `github` MCP | `gh` CLI + rtk 조합이 더 저렴. MCP 스키마 비용만 추가됨 |
 | `playwright`, `chrome-devtools-mcp`, `browser-use` | agent-browser + claude-in-chrome 과 3~5중 중복. `rules/browser.md` 참조 |
 | `pyright-lsp` | Python 프로젝트 없음. 생기면 추가 |

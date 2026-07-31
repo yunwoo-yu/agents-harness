@@ -129,7 +129,7 @@ fi
 
 if command -v claude >/dev/null 2>&1; then
   inst=$(claude plugin list 2>/dev/null)
-  for p in typescript-lsp gopls-lsp frontend-design context7; do
+  for p in typescript-lsp gopls-lsp frontend-design context7 security-guidance; do
     # 플러그인 블록에서 이름 다음에 나오는 첫 Status 줄을 본다 (설치됐어도 disabled 면 무용)
     st=$(printf '%s\n' "$inst" | grep -A4 "^  ❯ $p@" | grep -m1 'Status:')
     case "$st" in
@@ -144,6 +144,15 @@ if command -v claude >/dev/null 2>&1; then
     command -v typescript-language-server >/dev/null 2>&1 \
       && ok "lsp bin: typescript-language-server" \
       || bad "typescript-lsp 플러그인은 있으나 서버 없음 — npm i -g typescript-language-server typescript"
+  }
+  # security-guidance 는 매 턴 도는 Stop diff 리뷰를 꺼둔 상태여야 한다 (커밋/푸시 리뷰는 유지)
+  printf '%s\n' "$inst" | grep -q "^  ❯ security-guidance@" && {
+    python3 - <<'PY' 2>/dev/null && ok "security-guidance: ENABLE_STOP_REVIEW=0" \
+      || note "security-guidance 의 Stop diff 리뷰가 켜져 있다 (매 턴 LLM 호출) — settings.json env 에 ENABLE_STOP_REVIEW=0"
+import json,os,sys
+f=os.path.expanduser("~/.claude/settings.json")
+sys.exit(0 if json.load(open(f)).get("env",{}).get("ENABLE_STOP_REVIEW")=="0" else 1)
+PY
   }
   printf '%s\n' "$inst" | grep -q "^  ❯ gopls-lsp@" && {
     command -v gopls >/dev/null 2>&1 \
