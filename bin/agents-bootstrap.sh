@@ -88,7 +88,22 @@ fi
 hdr "2. 스킬·지시문 배선"
 run bash "$AGENTS_HOME/bin/agents-link.sh"
 
-hdr "3. Claude Code 설정 병합"
+hdr "3. Claude Code 글로벌 지시문"
+CM="$HOME/.claude/CLAUDE.md"
+if [ -f "$CM" ]; then
+  if grep -qE '^@(~|\$HOME|/Users/[^/]+)/\.agents/AGENTS\.md' "$CM"; then
+    ok "CLAUDE.md 가 이미 공통 AGENTS.md 를 import"
+  else
+    wr "CLAUDE.md 가 있으나 공통 지시문을 import 하지 않는다. 첫 줄에 아래를 추가할 것:"
+    printf '        @~/.agents/AGENTS.md\n'
+  fi
+else
+  wr "CLAUDE.md 생성 (템플릿에서)"
+  run mkdir -p "$HOME/.claude"
+  run cp "$AGENTS_HOME/templates/claude-CLAUDE.md" "$CM"
+fi
+
+hdr "4. Claude Code 설정 병합"
 RTK_BIN="$(command -v rtk 2>/dev/null || echo rtk)"
 if [ "$DRY" = 1 ]; then
   sk "[dry] settings.json 에 hooks/env 병합 (rtk=$RTK_BIN)"
@@ -127,7 +142,7 @@ print(f"    rtk={rtk}")
 PY
 fi
 
-hdr "4. Claude Code 플러그인"
+hdr "5. Claude Code 플러그인"
 if command -v claude >/dev/null 2>&1; then
   inst="$(claude plugin list 2>/dev/null)"
   q "
@@ -140,7 +155,7 @@ else
   wr "claude CLI 없음 — 플러그인 건너뜀"
 fi
 
-hdr "5. Codex MCP"
+hdr "6. Codex MCP"
 if command -v codex >/dev/null 2>&1; then
   have="$(codex mcp list 2>/dev/null)"
   q "
@@ -153,6 +168,6 @@ else
   wr "codex CLI 없음 — MCP 건너뜀"
 fi
 
-hdr "6. 검증"
+hdr "7. 검증"
 if [ "$DRY" = 1 ]; then sk "[dry] agents-doctor.sh"
 else bash "$AGENTS_HOME/bin/agents-doctor.sh"; fi

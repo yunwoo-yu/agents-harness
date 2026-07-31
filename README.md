@@ -9,11 +9,18 @@
 │   ├── rtk.md
 │   └── browser.md         # 브라우저 스택 선택 규칙 (중복 방지)
 ├── skills/                # Agent Skills 표준. <name>/SKILL.md
+├── manifest.json          # 외부 의존성 단일 선언 (brew/npm/go/plugin/mcp/env)
+├── hooks/                 # 하네스가 소유하는 훅 스크립트
+│   └── cmux-notify.sh
 ├── bin/
+│   ├── agents-bootstrap.sh     # 새 머신 재현 (클론 후 1커맨드, 멱등)
 │   ├── agents-link.sh          # 툴별 링크 생성/복구 (멱등)
 │   ├── agents-doctor.sh        # 무결성 검증. 실패 시 exit 1
 │   └── agents-init-project.sh  # 레포에 하네스 골격 생성
-└── templates/project/     # 신규 레포용 템플릿
+└── templates/
+    ├── claude-CLAUDE.md        # ~/.claude/CLAUDE.md 초기값
+    ├── claude-settings.json    # settings.json 조각 (경로 플레이스홀더)
+    └── project/                # 신규 레포용 템플릿
 ```
 
 ## 배선
@@ -26,6 +33,28 @@
 이식성 등급: **지시문·스킬은 이식됨**(AGENTS.md / SKILL.md 는 크로스 벤더 표준),
 **훅·MCP·서브에이전트는 이식 안 됨**(툴마다 포맷이 다름).
 → 로직은 스킬에 넣고, 훅에는 배선만 둔다.
+
+## 새 맥에서 재현
+
+```bash
+git clone <이 저장소> ~/.agents
+bash ~/.agents/bin/agents-bootstrap.sh
+```
+
+부트스트랩이 하는 일 (전부 멱등, `--dry-run` 으로 미리보기 가능):
+
+1. `manifest.json` 의 외부 의존성 설치 — brew(rtk, jq), npm 글로벌(agent-browser, TS 언어서버), go(gopls)
+2. 스킬·지시문을 Claude/Codex 로 링크
+3. `~/.claude/CLAUDE.md` 생성 (없을 때만. 있으면 import 누락만 경고)
+4. `~/.claude/settings.json` 에 훅·env **병합** — 덮어쓰지 않는다. `model`, `effortLevel`,
+   `tui` 같은 개인 취향 키는 보존되고 하네스 소유 키만 갱신된다
+5. Claude 플러그인 설치, 6. Codex MCP 등록, 7. `agents-doctor.sh` 로 검증
+
+**머신 종속 값은 하드코딩하지 않는다.** `rtk` 경로는 `command -v` 로,
+하네스 경로는 `$AGENTS_HOME` 으로 부트스트랩이 해당 머신 값을 채운다
+(인텔 맥 `/usr/local` vs 애플실리콘 `/opt/homebrew`, 다른 계정명에서도 동작).
+
+의존성을 추가·제거하려면 **`manifest.json` 만** 고친다. 부트스트랩과 doctor 가 함께 따라온다.
 
 ## 사용
 
