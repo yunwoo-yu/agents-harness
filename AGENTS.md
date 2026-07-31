@@ -38,18 +38,11 @@ Claude Code / Codex / Cursor / Copilot 등 특정 툴에만 해당하는 내용�
 
 ## 하네스 규약
 
-에이전트가 스스로 찾아 읽을 수 있도록 위치를 고정한다.
+주제·경로 스코프 규칙은 글로벌은 `~/.agents/rules/*.md`, 레포는 `<repo>/.agents/rules/*.md`.
+필요할 때 직접 열어 읽는다 (상시 로드하지 않는다).
+레포 지시문의 단일 원천은 루트 `AGENTS.md`, `CLAUDE.md` 는 그것을 import 하는 스텁이다.
 
-| 대상 | 위치 |
-|---|---|
-| 공통 지시문 | `~/.agents/AGENTS.md` (이 파일) |
-| 주제/경로 스코프 규칙 | `~/.agents/rules/*.md` |
-| 재사용 스킬 | `~/.agents/skills/<name>/SKILL.md` |
-| 링크 생성/검증 | `~/.agents/bin/agents-link.sh`, `agents-doctor.sh` |
-| 신규 레포 템플릿 | `~/.agents/templates/project/` |
-
-프로젝트 레포도 같은 규약을 따른다: 레포 루트 `AGENTS.md`,
-경로 스코프 규칙은 `.agents/rules/*.md`, 스킬은 `.agents/skills/*/SKILL.md`.
+하네스 자체의 구조·유지보수는 `~/.agents/README.md` 와 `/harness` 참조.
 
 ## 작업 원칙
 

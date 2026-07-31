@@ -1,6 +1,7 @@
 ---
 name: dogfood
-description: Systematically explore and test a web application to find bugs, UX issues, and other problems. Use when asked to "dogfood", "QA", "exploratory test", "find issues", "bug hunt", "test this app/site/platform", or review the quality of a web application. Produces a structured report with full reproduction evidence -- step-by-step screenshots, repro videos, and detailed repro steps for every issue -- so findings can be handed directly to the responsible teams.
+description: 탐색적 QA·버그 헌트 진입점. /dogfood 로 직접 호출할 때만 쓴다 (자동 선택은 agent-browser 가 담당).
+disable-model-invocation: true
 allowed-tools: Bash(agent-browser:*), Bash(npx agent-browser:*)
 ---
 

@@ -125,6 +125,35 @@ bash ~/.agents/bin/agents-init-project.sh    # 현재 레포에 골격 생성
 (`/tdd-red` 는 프로덕션 코드를, `/tdd-green` 은 테스트를 못 건드린다). 외부 스킬은 같은 목표를
 한 턴 안의 규칙과 설득으로 달성하려 하므로 강제력이 약하다. 구조는 유지하고 내용만 가져왔다.
 
+## 상시 컨텍스트 — 무엇을 올리고 무엇을 내리나
+
+기준: **매 세션 필요한 것만 상시. 나머지는 경로만 남기고 온디맨드.**
+2026-08 실측 기준 모델 노출 상시 컨텍스트는 약 5.7k자(지시문 3.4KB + 스킬 description 2.2k자).
+
+| 항목 | 판정 | 근거 |
+|---|---|---|
+| `AGENTS.md` 소통·검증·작업 원칙 | 상시 | 모든 턴에 적용 |
+| `rules/browser.md` | 온디맨드 | 브라우저 작업일 때만. AGENTS.md 가 판단 기준만 요약 |
+| `rules/rtk.md` | **온디맨드** | 아래 참조 |
+| 하네스 파일 위치 표 | 축약 | 규칙 경로만 남김. 나머지는 이 README 와 `/harness` |
+| `dogfood` 스킬 | 모델 비노출 | 아래 참조 |
+
+**`rtk.md` 를 내린 근거** — 964B 중 상시 가치가 있는 건 메타 커맨드뿐이고 그건 AGENTS.md 에
+이미 있다. 나머지는 설치 검증(311B)과 이름 충돌 경고로, 설치가 의심될 때만 필요하다.
+게다가 "훅이 자동 재작성한다" 가 `~/.claude/CLAUDE.md` · `AGENTS.md` · `rtk.md` 3중 중복이었다.
+실측 확인: 훅은 `rtk gain` 같은 메타 커맨드를 재작성하지 않는다 — 이중 래핑 방지는 훅이
+이미 하므로 문서로 지시할 필요가 없다.
+
+**`dogfood` 를 모델에서 감춘 근거** — `agent-browser` 의 description 이 이미
+"exploratory testing, dogfooding, QA, bug hunts" 를 포함해 트리거가 겹쳤고, 어느 쪽이
+잡힐지 비결정적이었다. `disable-model-invocation: true` 로 모델 목록에서 빼면 노출 비용이
+460자 → 0 이 되고 `/dogfood` 직접 호출은 그대로 살아 있다(실측 확인).
+자동 선택은 `agent-browser` 가 받고, 그 본문이 `agent-browser skills get dogfood` 로 연결한다.
+
+**`permissions.allow` 는 컨텍스트 비용이 0 이다** (모델에 노출되지 않음). 다만 실측 결과
+35개 중 24개는 rtk 훅이 이미 `permissionDecision: "allow"` 로 통과시켜 중복이다.
+rtk 가 없는 머신·rtk 의 프록시 대상 변경에 대비한 방어로 남겨둔다.
+
 ## 규칙
 
 - **수정은 항상 `~/.agents/` 에서.** 툴 디렉토리를 직접 고치면 다음 `agents-link.sh` 에서 백업 후 덮어써진다.
