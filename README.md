@@ -48,6 +48,10 @@ bash ~/.agents/bin/agents-init-project.sh    # 현재 레포에 골격 생성
 | `context7` | MCP | 버전별 최신 문서. 환각 억제. 스키마는 런타임 해석이라 항시 0토큰 |
 | `agent-browser` | CLI+스킬 | 브라우저. Claude/Codex 공통 |
 
+> LSP 플러그인은 **언어 서버 바이너리가 PATH 에 있어야** 동작한다. 없으면 플러그인이 조용히 무용지물이 된다.
+> `npm i -g typescript-language-server typescript`, `go install golang.org/x/tools/gopls@latest` (+ `$(go env GOPATH)/bin` 을 PATH 에).
+> `agents-doctor.sh` 가 이 상태를 검사한다.
+
 **의도적으로 설치하지 않은 것**
 
 | 후보 | 이유 |

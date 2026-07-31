@@ -138,6 +138,18 @@ if command -v claude >/dev/null 2>&1; then
       *)          note "plugin 미설치: $p — claude plugin install $p@claude-plugins-official" ;;
     esac
   done
+
+  # LSP 플러그인은 언어 서버 바이너리가 PATH 에 있어야 동작한다. 없으면 플러그인이 무용지물.
+  printf '%s\n' "$inst" | grep -q "^  ❯ typescript-lsp@" && {
+    command -v typescript-language-server >/dev/null 2>&1 \
+      && ok "lsp bin: typescript-language-server" \
+      || bad "typescript-lsp 플러그인은 있으나 서버 없음 — npm i -g typescript-language-server typescript"
+  }
+  printf '%s\n' "$inst" | grep -q "^  ❯ gopls-lsp@" && {
+    command -v gopls >/dev/null 2>&1 \
+      && ok "lsp bin: gopls" \
+      || bad "gopls-lsp 플러그인은 있으나 서버 없음 — go install golang.org/x/tools/gopls@latest (+ GOPATH/bin 을 PATH 에)"
+  }
 fi
 
 hdr "결과"
