@@ -27,6 +27,15 @@ Claude Code / Codex / Cursor / Copilot 등 특정 툴에만 해당하는 내용�
 - 필터링을 우회해야 할 때: `rtk proxy <cmd>`
 - 상세 레퍼런스: `~/.agents/rules/rtk.md`
 
+## 브라우저
+
+브라우저 조작 경로가 여러 개 있다. **기본은 `agent-browser` CLI**,
+사용자의 로그인 세션이 필요할 때만 툴 내장 브라우저(claude-in-chrome / node_repl)를 쓴다.
+`agent-browser` 의 SKILL.md 는 스텁이므로 실제 절차는 CLI 에서 받는다:
+`agent-browser skills get core`
+
+판단 기준과 전체 스킬 목록: `~/.agents/rules/browser.md`
+
 ## 하네스 규약
 
 에이전트가 스스로 찾아 읽을 수 있도록 위치를 고정한다.

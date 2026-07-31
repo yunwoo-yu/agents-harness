@@ -114,6 +114,32 @@ for l in $(find "$HOME/.claude" "$HOME/.codex" "$AGENTS_HOME" -maxdepth 3 -type 
 done
 [ "$broken" = 0 ] && ok "끊긴 링크 없음"
 
+hdr "6. 외부 의존성"
+if command -v agent-browser >/dev/null 2>&1; then
+  cur=$(agent-browser --version 2>/dev/null | awk '{print $NF}')
+  latest=$(npm view agent-browser version 2>/dev/null)
+  if [ -n "$latest" ] && [ "$cur" != "$latest" ]; then
+    note "agent-browser $cur (최신 $latest) — npm i -g agent-browser@latest"
+  else
+    ok "agent-browser $cur"
+  fi
+else
+  bad "agent-browser CLI 없음 — 스킬이 동작하지 않는다: npm i -g agent-browser && agent-browser install"
+fi
+
+if command -v claude >/dev/null 2>&1; then
+  inst=$(claude plugin list 2>/dev/null)
+  for p in typescript-lsp gopls-lsp frontend-design context7; do
+    # 플러그인 블록에서 이름 다음에 나오는 첫 Status 줄을 본다 (설치됐어도 disabled 면 무용)
+    st=$(printf '%s\n' "$inst" | grep -A4 "^  ❯ $p@" | grep -m1 'Status:')
+    case "$st" in
+      *enabled*)  ok "plugin: $p" ;;
+      *disabled*) note "plugin 비활성: $p — claude plugin enable $p@claude-plugins-official" ;;
+      *)          note "plugin 미설치: $p — claude plugin install $p@claude-plugins-official" ;;
+    esac
+  done
+fi
+
 hdr "결과"
 if [ "$fail" -gt 0 ]; then printf '  \033[31m실패 %d건\033[0m, 경고 %d건\n\n' "$fail" "$warn"; exit 1; fi
 printf '  \033[32m정상\033[0m (경고 %d건)\n\n' "$warn"

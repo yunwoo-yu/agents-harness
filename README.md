@@ -6,7 +6,8 @@
 ~/.agents/
 ├── AGENTS.md              # 공통 지시문 (툴 중립)
 ├── rules/                 # 주제/경로 스코프 규칙 (필요할 때 읽힘)
-│   └── rtk.md
+│   ├── rtk.md
+│   └── browser.md         # 브라우저 스택 선택 규칙 (중복 방지)
 ├── skills/                # Agent Skills 표준. <name>/SKILL.md
 ├── bin/
 │   ├── agents-link.sh          # 툴별 링크 생성/복구 (멱등)
@@ -34,6 +35,29 @@ bash ~/.agents/bin/agents-link.sh            # 링크 복구
 bash ~/.agents/bin/agents-link.sh --dry-run  # 미리보기
 bash ~/.agents/bin/agents-init-project.sh    # 현재 레포에 골격 생성
 ```
+
+## 설치된 확장
+
+`agents-doctor.sh` 가 아래 목록의 존재·활성 여부를 검사한다.
+
+| 확장 | 종류 | 왜 |
+|---|---|---|
+| `typescript-lsp` | LSP | 심볼 탐색·타입 조회. 항시 비용 **0토큰**(별도 프로세스). TS/JS 레포 73개 |
+| `gopls-lsp` | LSP | 동일. Go 레포 2개 |
+| `frontend-design` | 스킬 | Next.js 프로젝트용. 항시 78토큰 / 호출 시 2.4k |
+| `context7` | MCP | 버전별 최신 문서. 환각 억제. 스키마는 런타임 해석이라 항시 0토큰 |
+| `agent-browser` | CLI+스킬 | 브라우저. Claude/Codex 공통 |
+
+**의도적으로 설치하지 않은 것**
+
+| 후보 | 이유 |
+|---|---|
+| `code-review`, `code-simplifier`, `claude-security` | 빌트인 `/code-review`, `/simplify`, `/security-review` 와 중복 |
+| `security-guidance` | Stop 훅마다 LLM diff 리뷰 → 매 턴 모델 호출. rtk 로 토큰 아끼는 방향과 정면 충돌. `/security-review` 로 대체 |
+| `github` MCP | `gh` CLI + rtk 조합이 더 저렴. MCP 스키마 비용만 추가됨 |
+| `playwright`, `chrome-devtools-mcp`, `browser-use` | agent-browser + claude-in-chrome 과 3~5중 중복. `rules/browser.md` 참조 |
+| `pyright-lsp` | Python 프로젝트 없음. 생기면 추가 |
+| `commit-commands` | 기본 동작으로 충분 |
 
 ## 규칙
 
