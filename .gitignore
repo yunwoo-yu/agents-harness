@@ -1,2 +1,4 @@
 .DS_Store
 .skill-lock.json
+tmp/
+__pycache__/
