@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Run the evaluator headless on a run folder.
+
+실행 폴더에는 작업자가 저장한 brief.md(지시서 원문)와 `ag report`가 만든 info.json이 있어야 한다.
+평가자에게는 지시서와 작업 정보만 넘기고, 평가 전후 트리 해시는 스크립트가 직접 비교해
+evaluation.md 끝에 붙인다. 판정과 트리 확인 결과는 evaluation.json에도 남긴다.
+"""
+
+from pathlib import Path
+from typing import NoReturn
+import argparse
+import json
+import subprocess
+import sys
+
+import ag_lib as lib
+
+
+BIN = Path(__file__).resolve().parent
+ROLE = lib.COMMAND_ROLES["check"]
+# 헤드리스 `claude -p`는 허용 목록 밖 Bash를 모두 거부하므로 샌드박스 안에서만 Bash를 자동 허용한다.
+CLAUDE_SETTINGS = {"sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True}}
+
+
+def fail(message: str) -> NoReturn:
+    sys.exit(f"ag_check: {message}")
+
+
+def prepare_isolated(work: Path, commit: str | None, setup: str | None) -> Path:
+    if not commit:
+        fail("격리 실행인데 작업 정보에 커밋이 없다")
+    path = lib.eval_path(work)
+    if path.exists():
+        if lib.common_dir(path) != lib.common_dir(work):
+            fail(f"{path}가 작업 저장소의 워크트리가 아니다")
+        # 평가 전용 워크트리라 이전 라운드의 미추적 산출물을 지운다. 무시된 파일(node_modules 등)은 남긴다.
+        lib.git(path, "clean", "-fdq")
+        lib.git(path, "checkout", "-q", "--detach", commit)
+    else:
+        lib.git(work, "worktree", "add", "-q", "--detach", str(path), commit)
+    if setup and subprocess.run(setup, shell=True, cwd=path).returncode != 0:
+        fail(f"준비 명령 실패: {setup}")
+    return path
+
+
+def run_evaluator(tool: str, path: Path, prompt: str, model: str | None, run_dir: Path) -> str:
+    if tool == "claude":
+        command = ["claude", "--agent", ROLE, "-p", "--settings", json.dumps(CLAUDE_SETTINGS)]
+        command += ["--model", model] if model else []
+        result = subprocess.run([*command, prompt], cwd=path, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if result.returncode != 0:
+            fail(f"claude 실패: {result.stderr.strip()}")
+        return result.stdout
+
+    output = run_dir / "evaluation.codex.tmp"
+    command = [str(BIN / "ag_codex"), ROLE, "exec", "-C", str(path), "-o", str(output)]
+    command += ["-m", model] if model else []
+    # 진행 로그는 stderr로 보내고 stdout에는 최종 보고서만 한 번 남긴다.
+    if subprocess.run([*command, prompt], stdin=subprocess.DEVNULL, stdout=sys.stderr).returncode != 0:
+        fail("codex 실패")
+    text = output.read_text(encoding="utf-8")
+    output.unlink()
+    return text
+
+
+def check_tree(path: Path, start_hash: str) -> tuple[str, bool, list[str]]:
+    """평가 뒤 트리를 다시 해시한다. 새 미추적 파일 말고 바뀐 것이 있으면 경고한다."""
+    try:
+        end_hash, data = lib.snapshot(path)
+    except lib.AgError as error:
+        end_hash, data = f"계산 실패 ({error})", None
+    lines = ["## 트리 확인 (ag_check)", f"- 평가 경로: {path}", f"- 트리 해시: 시작 {start_hash} / 종료 {end_hash}"]
+    if end_hash == start_hash:
+        return end_hash, False, [*lines, "- 바뀐 경로: 없음"]
+
+    try:
+        code, changed = lib.changes(start_hash, data) if data is not None else (3, [])
+    except lib.AgError as error:
+        code, changed = 3, [str(error)]
+    lines += ["- 바뀐 경로:", *(f"  - {line}" for line in changed)]
+    warning = code != 1
+    if warning:
+        lines.append("- 경고: 새 미추적 파일 말고도 바뀐 것이 있다. 이 평가는 승인 근거로 쓰지 않는다.")
+    return end_hash, warning, lines
+
+
+def evaluate(tool: str, run_dir: Path, setup: str | None, model: str | None) -> None:
+    lib.load_role(ROLE)  # 평가 워크트리를 만들기 전에 역할 파일부터 확인한다.
+    try:
+        brief = (run_dir / "brief.md").read_text(encoding="utf-8")
+    except OSError as error:
+        fail(str(error))
+    info = lib.read_info(run_dir)
+    brief_name = lib.fields(brief).get("작업 이름")
+    if brief_name and brief_name != info["name"]:
+        fail(f"작업 이름이 다르다: 지시서 {brief_name} / 작업 정보 {info['name']}")
+
+    work = Path(info["path"])
+    path = prepare_isolated(work, info["commit"], setup) if info["isolated"] else work
+
+    start_hash, data = lib.snapshot(path)
+    if start_hash != info["tree_hash"]:
+        try:
+            _, changed = lib.changes(info["tree_hash"], data)
+        except lib.AgError as error:
+            changed = [str(error)]
+        fail("\n".join([f"트리 해시가 다르다: 작업 정보 {info['tree_hash']} / 평가 경로 {start_hash}", *changed]))
+
+    prompt = "\n\n".join([
+        f"아래 작업 지시서와 작업 정보로 평가한다. 평가 경로는 `{path}`이고, 평가 경로 준비와 시작 트리 해시 확인은 ag_check가 마쳤다.",
+        brief.strip(),
+        lib.info_markdown(info),
+    ])
+    evaluation = run_evaluator(tool, path, prompt, model, run_dir)
+    end_hash, warning, lines = check_tree(path, start_hash)
+    verdict = lib.parse_verdict(evaluation)
+
+    text = f"{evaluation.rstrip()}\n\n" + "\n".join(lines) + "\n"
+    (run_dir / "evaluation.md").write_text(text, encoding="utf-8")
+    lib.write_json(run_dir / "evaluation.json", {
+        "verdict": verdict,
+        "tree_warning": warning,
+        "start_hash": start_hash,
+        "end_hash": end_hash,
+        "eval_path": str(path),
+        "input": lib.input_digest(brief, info),
+    })
+    print(text, end="")
+    print(f"\n저장: {run_dir / 'evaluation.md'}", file=sys.stderr)
+    if verdict is None:
+        fail("평가 보고서의 `## 판정` 첫 줄에서 합격·불합격·보류를 읽지 못했다. evaluation.md를 확인하고 필요하면 다시 평가한다.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="작업자 실행 폴더를 받아 평가자를 헤드리스로 돌린다.")
+    parser.add_argument("tool", choices=lib.TOOLS, help="평가자를 띄울 도구")
+    parser.add_argument("run_dir", type=Path, help="brief.md와 info.json이 있는 폴더")
+    parser.add_argument("--setup", help="격리 평가 워크트리에서 평가 전에 실행할 셸 명령 (예: 'pnpm install --frozen-lockfile')")
+    parser.add_argument("-m", "--model", help="평가자 모델 덮어쓰기")
+    args = parser.parse_args()
+    try:
+        evaluate(args.tool, args.run_dir, args.setup, args.model)
+    except lib.AgError as error:
+        fail(str(error))
+
+
+if __name__ == "__main__":
+    main()
