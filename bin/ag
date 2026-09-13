@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""ag — run the 3-session role workflow with one command.
+
+인자 없이 실행하면 현재 저장소의 진행 상태와 다음에 칠 명령을 보여준다.
+"""
+
+from functools import cache
+from pathlib import Path
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+
+import ag_lib as lib
+
+
+BIN = Path(__file__).resolve().parent
+DEFAULT_TOOL = {"plan": "claude", "code": "claude", "check": "codex"}
+
+HELP = """사용법 (작업할 저장소 폴더에서 실행)
+  ag              지금 단계와 다음에 칠 명령
+  ag plan         감독관 열기 → 작업 지시서 받기
+  ag code         작업자 열기 → 지시서 붙여넣기
+  ag check        최근 작업 검사 → 감독관에게 줄 문장을 클립보드에 복사
+  ag finish       승인 뒤 마무리 (같은 트리면 커밋, 격리면 squash 머지와 워크트리 정리)
+  ag report <이름> [--isolated]
+                  (작업자가 보고 직전에 실행) 작업 정보를 계산해 info.json에 저장하고 출력
+
+  도구 바꾸기: ag plan codex / ag code codex / ag check claude
+  기본값: plan·code는 claude, check는 codex
+  check 옵션: --setup '<명령>' (격리 평가 워크트리 준비), -m <모델>"""
+
+
+def git_ok(path: Path, *args: str) -> bool:
+    """출력을 가로채지 않고 git을 실행한다. 커밋 편집기가 터미널을 쓸 수 있어야 한다."""
+    return subprocess.run(["git", "-C", str(path), *args]).returncode == 0
+
+
+@cache
+def common_dir(path: Path) -> str | None:
+    try:
+        return lib.common_dir(path)
+    except lib.AgError:
+        return None
+
+
+def confirm(prompt: str) -> bool:
+    try:
+        return input(f"{prompt} [y/N] ").strip().lower() in ("y", "yes", "ㅇ", "ㅇㅇ")
+    except EOFError:
+        return False
+
+
+def copy(text: str) -> bool:
+    if not shutil.which("pbcopy"):
+        return False
+    return subprocess.run(["pbcopy"], input=text, text=True).returncode == 0
+
+
+def pick_tool(command: str, args: list[str]) -> str:
+    return args.pop(0) if args and args[0] in lib.TOOLS else DEFAULT_TOOL[command]
+
+
+class Run:
+    def __init__(self, path: Path, info: dict):
+        self.path = path
+        self.info = info
+        self.name = info["name"]
+        self.isolated = info["isolated"]
+        brief = path / "brief.md"
+        evaluation = lib.read_json(path / "evaluation.json") or {}
+        # 평가자가 받은 입력(지시서와 작업 정보)이 지금과 같을 때만 평가가 유효하다.
+        self.evaluated = brief.is_file() and evaluation.get("input") == lib.input_digest(brief.read_text(encoding="utf-8"), info)
+        if not self.evaluated:
+            evaluation = {}
+        self.verdict = evaluation.get("verdict")
+        self.warned = bool(evaluation.get("tree_warning"))
+        self.mtime = max(p.stat().st_mtime for p in path.iterdir())
+
+    @property
+    def verdict_label(self) -> str:
+        label = self.verdict or "판정 못 읽음"
+        return f"{label}, 트리 경고 있음" if self.warned else label
+
+    def changed_files(self) -> list[str]:
+        try:
+            report = (self.path / "report.md").read_text(encoding="utf-8")
+        except OSError:
+            return []
+        block = lib.section(report, "변경 파일") or ""
+        return [line.strip()[1:].strip().strip("`") for line in block.splitlines() if line.strip().startswith("-")]
+
+
+def current_runs() -> tuple[str | None, list[Run]]:
+    common = common_dir(Path.cwd())
+    if common is None or not lib.RUNS.is_dir():
+        return common, []
+    runs = []
+    for path in lib.RUNS.iterdir():
+        if (path / "done").exists():
+            continue
+        try:
+            info = lib.read_info(path)
+        except lib.AgError:
+            continue
+        if common_dir(Path(info["path"])) == common:
+            runs.append(Run(path, info))
+    return common, sorted(runs, key=lambda run: run.mtime, reverse=True)
+
+
+def handoff(run: Run) -> str:
+    line = f"결과: {run.path}"
+    copied = " (클립보드에 복사됨)" if copy(line) else ""
+    return f"다음: 감독관 창에 붙여넣기{copied} → {line}"
+
+
+def status() -> int:
+    common, runs = current_runs()
+    if common is None:
+        print("git 저장소가 아니다. 작업할 저장소 폴더로 이동해서 실행한다.\n")
+        print(HELP)
+        return 1
+    if not runs:
+        print("진행 중인 작업 없음")
+        print("다음: ag plan → 감독관이 준 지시서 복사 → ag code 창에 붙여넣기")
+        return 0
+
+    for run in runs:
+        state = f"평가 완료 ({run.verdict_label})" if run.evaluated else "작업자 보고 완료, 평가 전"
+        print(f"- {run.name}: {state}  [{run.path}]")
+    latest = runs[0]
+    print()
+    if not latest.evaluated:
+        print(f"다음: ag check   ({latest.name} 평가)")
+    else:
+        print(handoff(latest))
+        print("      승인이면 ag finish, 재작업이면 감독관이 준 수정 항목을 작업자 창에 붙여넣기")
+    return 0
+
+
+def open_role(command: str, args: list[str]) -> int:
+    tool = pick_tool(command, args)
+    role = lib.COMMAND_ROLES[command]
+    try:
+        lib.load_role(role)
+    except lib.AgError as error:
+        print(f"ag: {error}", file=sys.stderr)
+        return 1
+    if command == "code" and tool == "codex":
+        print("참고: Codex 작업자는 샌드박스 때문에 격리 모드에서 커밋할 수 없다. 격리 작업이면 ag code claude.", flush=True)
+    if tool == "claude":
+        os.execvp("claude", ["claude", "--agent", role, *args])
+    os.execv(str(BIN / "ag_codex"), [str(BIN / "ag_codex"), role, *args])
+
+
+def evaluate(args: list[str]) -> int:
+    tool = pick_tool("check", args)
+    _, runs = current_runs()
+    pending = [run for run in runs if not run.evaluated] or runs
+    if not pending:
+        print(f"평가할 작업이 없다. 작업자가 작업 경로에서 ag report를 실행하고 {lib.RUNS}/<작업 이름>/에 brief.md를 저장했는지 확인한다.")
+        return 1
+    run = pending[0]
+    print(f"{run.name} 평가 시작 ({tool})", flush=True)
+    result = subprocess.run([str(BIN / "ag_check"), tool, str(run.path), *args])
+    if result.returncode != 0:
+        return result.returncode
+    print(f"\n{handoff(run)}")
+    return 0
+
+
+def report(args: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="ag report", description="작업 경로·커밋·트리 해시를 계산해 실행 폴더의 info.json에 저장하고 보고서에 넣을 `## 작업 정보`를 출력한다.")
+    parser.add_argument("name", help="작업 이름")
+    parser.add_argument("--isolated", action="store_true", help="격리 실행 (워크트리의 모든 변경이 커밋돼 있어야 한다)")
+    options = parser.parse_args(args)
+    try:
+        folder, info = lib.record_info(options.name, options.isolated, Path.cwd())
+    except lib.AgError as error:
+        print(f"ag report: {error}", file=sys.stderr)
+        return 1
+    print(lib.info_markdown(info))
+    print(f"\n저장: {folder / 'info.json'}", file=sys.stderr)
+    return 0
+
+
+def commit_same_tree(run: Run, work: Path) -> bool:
+    files = run.changed_files()
+    print("같은 트리 작업이다. 보고서의 변경 파일을 add하고 커밋한다 (편집기가 열리면 감독관이 제안한 메시지를 붙여넣기).")
+    print("  " + "\n  ".join(files or ["(보고서에 변경 파일 없음)"]))
+    if not files or not confirm("진행할까요?"):
+        return False
+    if not git_ok(work, "add", "--", *files):
+        return False
+    if not git_ok(work, "commit"):
+        print("커밋이 취소됐다. 작업은 완료로 표시하지 않았다.")
+        return False
+    return True
+
+
+def merge_isolated(run: Run, work: Path, main_tree: Path) -> bool:
+    branch = f"agent/{run.name}"
+    evaluation_tree = lib.eval_path(work)
+    print("격리 작업이다. 다음을 실행한다:")
+    print(f"  1. {main_tree} ({lib.git(main_tree, 'branch', '--show-current')} 브랜치)에서 git merge --squash {branch}")
+    print("  2. git commit (편집기가 열리면 감독관이 제안한 메시지를 붙여넣기)")
+    print(f"  3. 워크트리 삭제: {work}, {evaluation_tree}")
+    print(f"  4. git branch -D {branch}")
+    if not confirm("진행할까요?"):
+        return False
+
+    if not git_ok(main_tree, "merge", "--squash", branch):
+        print("squash 머지 실패. 메인 트리 상태를 확인한다.")
+        return False
+    if not git_ok(main_tree, "commit"):
+        print(f"커밋이 취소됐다. 머지된 변경은 스테이징에 남아 있다. 되돌리려면: git -C {main_tree} reset --merge")
+        return False
+    if evaluation_tree.exists():
+        # 평가 워크트리는 테스트 산출물만 있는 일회용이라 강제로 지운다.
+        git_ok(main_tree, "worktree", "remove", "--force", str(evaluation_tree))
+    if not git_ok(main_tree, "worktree", "remove", str(work)):
+        print(f"작업 워크트리에 커밋 안 된 파일이 있어 남겼다. 확인 뒤: git worktree remove --force {work} && git branch -D {branch}")
+        return False
+    git_ok(main_tree, "branch", "-D", branch)
+    return True
+
+
+def finish() -> int:
+    common, runs = current_runs()
+    runs = [run for run in runs if run.evaluated]
+    if not runs:
+        print("마무리할 작업이 없다. 평가가 끝난 작업만 마무리한다 (ag 로 상태 확인).")
+        return 1
+    run = runs[0]
+    print(f"작업: {run.name}  평가: {run.verdict_label}")
+    if run.verdict != "합격" or run.warned:
+        print("주의: 평가가 깨끗한 합격이 아니다. 감독관이 승인한 경우에만 계속한다.")
+
+    work = Path(run.info["path"])
+    # current_runs가 작업 경로의 공통 git 디렉터리가 현재 저장소와 같은 것만 남겼다.
+    done = merge_isolated(run, work, Path(common).parent) if run.isolated else commit_same_tree(run, work)
+    if not done:
+        return 1
+    (run.path / "done").touch()
+    return 0
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if not args:
+        return status()
+    command, rest = args[0], args[1:]
+    if command in ("help", "-h", "--help"):
+        print(HELP)
+        return 0
+    if command in ("plan", "code"):
+        return open_role(command, rest)
+    if command == "check":
+        return evaluate(rest)
+    if command == "report":
+        return report(rest)
+    if command == "finish":
+        return finish()
+    print(f"모르는 명령: {command}\n\n{HELP}")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
