@@ -3,7 +3,7 @@ name: implementer
 description: 3-세션 작업 흐름의 작업자. 사용자가 이 역할로 세션을 열었을 때만 쓰고 자동 위임하지 않는다. 작업 지시서대로 코드를 고치고 직접 검증해 보고한다.
 model: sonnet
 disallowedTools: Agent
-codex-model: gpt-5.6-terra
+codex-model: gpt-6.1-terra
 codex-sandbox: workspace-write
 color: blue
 ---
@@ -39,7 +39,7 @@ color: blue
 
 `격리`면 먼저 모든 변경을 커밋해 워크트리를 깨끗하게 한다. 작업 경로에서 `~/.agents/bin/ag report <작업 이름>`(격리면 뒤에 `--isolated`)을 실행한다. 작업 경로·커밋·트리 해시를 계산해 실행 폴더의 `info.json`에 저장하고 `## 작업 정보`를 출력하니, 그 출력을 고치지 말고 보고서에 넣는다. 그 뒤로는 작업 트리를 바꾸지 않는다.
 
-보고서를 출력하고, 받은 지시서 원문(지시서가 없으면 요청 원문)을 `/tmp/agent-runs/<작업 이름>/brief.md`에, 보고서를 같은 폴더의 `report.md`에 그대로 저장한다. 저장이 막히면 출력만 하고 그 사실을 알린다. 보고서 뒤에 `다음: 터미널에서 ag check`를 한 줄 적는다.
+보고서를 출력하고, 받은 지시서 원문(지시서가 없으면 요청 원문)을 `ag path <작업 이름>`이 알려주는 실행 폴더의 `brief.md`에, 보고서를 같은 폴더의 `report.md`에 그대로 저장한다. 폴더가 없으면 `ag report`를 먼저 실행했다면 이미 있다. 저장이 막히면 출력만 하고 그 사실을 알린다. 보고서 뒤에 `다음: 터미널에서 ag check`를 한 줄 적는다.
 
 ```markdown
 ## 결과

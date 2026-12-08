@@ -1,0 +1,21 @@
+{
+  "gates": [
+    {
+      "at": "2026-12-08T16:44:43+09:00",
+      "name": "greeting",
+      "evaluated": true,
+      "verdict": "합격",
+      "tree_warning": false,
+      "eval_tree_hash": "d75e97cba4dfcbce9c316b33d17fd25302ac0fc6",
+      "current_tree_hash": "d75e97cba4dfcbce9c316b33d17fd25302ac0fc6",
+      "changed": [],
+      "allowed": [],
+      "ok": true,
+      "fatal": [],
+      "blocked": [],
+      "forced": false,
+      "decision": "committed",
+      "commit": "c357bfe0c2ac72e5f78c89e17517530ff455cc54"
+    }
+  ]
+}

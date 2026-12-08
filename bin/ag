@@ -2,11 +2,13 @@
 """ag — run the 3-session role workflow with one command.
 
 인자 없이 실행하면 현재 저장소의 진행 상태와 다음에 칠 명령을 보여준다.
+`ag verify`는 세세션 흐름 없이도 쓸 수 있는 검증 게이트다(평가 시점 트리 = 지금 트리, 합격, 경고 없음).
 """
 
 from functools import cache
 from pathlib import Path
 import argparse
+import datetime
 import os
 import shutil
 import subprocess
@@ -16,20 +18,30 @@ import ag_lib as lib
 
 
 BIN = Path(__file__).resolve().parent
-DEFAULT_TOOL = {"plan": "claude", "code": "claude", "check": "codex"}
+# 2026-07 교차 모델 리뷰 실측(Claude가 Codex 초안을 리뷰 71.6→89.7%, 반대 방향은 악화)에 맞춘 기본 짝.
+# 그래서 기본값은 Codex 작업자 → Claude 평가자다. 바꾸려면 `ag code claude`, `ag check codex`.
+DEFAULT_TOOL = {"plan": "claude", "code": "codex", "check": "claude"}
 
 HELP = """사용법 (작업할 저장소 폴더에서 실행)
   ag              지금 단계와 다음에 칠 명령
   ag plan         감독관 열기 → 작업 지시서 받기
   ag code         작업자 열기 → 지시서 붙여넣기
   ag check        최근 작업 검사 → 감독관에게 줄 문장을 클립보드에 복사
-  ag finish       승인 뒤 마무리 (같은 트리면 커밋, 격리면 squash 머지와 워크트리 정리)
+  ag finish [이름] [--force]
+                  승인 뒤 마무리 (같은 트리면 커밋, 격리면 squash 머지와 워크트리 정리)
+                  평가 시점 트리와 지금 트리가 다르면 --force로도 진행하지 않는다.
+                  불합격·보류·트리 경고는 --force가 있어야 진행한다.
+  ag verify [이름] [--if-pending]
+                  검증 게이트만 실행. 통과면 종료 코드 0, 아니면 1 (git 훅·CI에서 쓴다)
+                  --if-pending: 게이트할 작업이 없으면 통과 (git 훅용)
+  ag path <이름>  실행 폴더 경로 출력
   ag report <이름> [--isolated]
                   (작업자가 보고 직전에 실행) 작업 정보를 계산해 info.json에 저장하고 출력
 
-  도구 바꾸기: ag plan codex / ag code codex / ag check claude
-  기본값: plan·code는 claude, check는 codex
-  check 옵션: --setup '<명령>' (격리 평가 워크트리 준비), -m <모델>"""
+  도구 바꾸기: ag plan codex / ag code claude / ag check codex
+  기본값: plan·check는 claude, code는 codex (Codex 작업자 → Claude 평가자)
+  check 옵션: --setup '<명령>' (격리 평가 워크트리 준비), -m <모델>
+  실행 기록: ~/.local/state/agents-harness/runs/<저장소>-<해시>/<작업 이름>/ (0700)"""
 
 
 def git_ok(path: Path, *args: str) -> bool:
@@ -53,13 +65,21 @@ def confirm(prompt: str) -> bool:
 
 
 def copy(text: str) -> bool:
-    if not shutil.which("pbcopy"):
-        return False
-    return subprocess.run(["pbcopy"], input=text, text=True).returncode == 0
+    for tool in ("pbcopy", "wl-copy", "xclip"):
+        if not shutil.which(tool):
+            continue
+        command = [tool] if tool == "pbcopy" else [tool, "-selection", "clipboard"] if tool == "xclip" else [tool]
+        if subprocess.run(command, input=text, text=True).returncode == 0:
+            return True
+    return False
 
 
 def pick_tool(command: str, args: list[str]) -> str:
     return args.pop(0) if args and args[0] in lib.TOOLS else DEFAULT_TOOL[command]
+
+
+def now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
 class Run:
@@ -74,9 +94,10 @@ class Run:
         self.evaluated = brief.is_file() and evaluation.get("input") == lib.input_digest(brief.read_text(encoding="utf-8"), info)
         if not self.evaluated:
             evaluation = {}
+        self.evaluation = evaluation
         self.verdict = evaluation.get("verdict")
         self.warned = bool(evaluation.get("tree_warning"))
-        self.mtime = max(p.stat().st_mtime for p in path.iterdir())
+        self.mtime = max((p.stat().st_mtime for p in path.iterdir()), default=0.0)
 
     @property
     def verdict_label(self) -> str:
@@ -88,17 +109,22 @@ class Run:
             report = (self.path / "report.md").read_text(encoding="utf-8")
         except OSError:
             return []
-        block = lib.section(report, "변경 파일") or ""
-        return [line.strip()[1:].strip().strip("`") for line in block.splitlines() if line.strip().startswith("-")]
+        try:
+            return lib.file_list(report)
+        except lib.AgError:
+            return []
 
 
 def current_runs() -> tuple[str | None, list[Run]]:
     common = common_dir(Path.cwd())
-    if common is None or not lib.RUNS.is_dir():
+    if common is None:
+        return common, []
+    root = lib.runs_root(Path.cwd())
+    if not root.is_dir():
         return common, []
     runs = []
-    for path in lib.RUNS.iterdir():
-        if (path / "done").exists():
+    for path in sorted(root.iterdir()):
+        if not path.is_dir() or (path / "done").exists():
             continue
         try:
             info = lib.read_info(path)
@@ -113,6 +139,95 @@ def handoff(run: Run) -> str:
     line = f"결과: {run.path}"
     copied = " (클립보드에 복사됨)" if copy(line) else ""
     return f"다음: 감독관 창에 붙여넣기{copied} → {line}"
+
+
+def gate(run: Run, work: Path) -> dict:
+    """머지 전 관문. 평가한 트리와 지금 트리가 같은지 스스로 다시 계산한다.
+
+    트리가 어긋나면(fatal) --force로도 넘지 못한다. 판정·경고는 사람이 --force로 넘길 수 있다.
+    """
+    fatal: list[str] = []
+    block: list[str] = []
+    changed: list[str] = []
+    allowed: list[str] = []
+    current = None
+
+    if not run.evaluated:
+        block.append("평가가 지금 지시서·작업 정보와 맞지 않는다. 다시 `ag check`한다.")
+    else:
+        start = run.evaluation.get("start_hash")
+        if start and start != run.info["tree_hash"]:
+            fatal.append(f"평가 시작 해시({start})와 작업 정보 해시({run.info['tree_hash']})가 다르다.")
+        if run.verdict != "합격":
+            block.append(f"판정이 합격이 아니다: {run.verdict or '판정 못 읽음'}")
+        if run.warned:
+            block.append("평가 중 트리가 바뀌었다(트리 경고). 재평가가 필요하다.")
+
+    data = None
+    try:
+        current, data = lib.snapshot(work)
+    except lib.AgError as error:
+        fatal.append(f"지금 트리 해시를 계산하지 못했다: {error}")
+
+    if current is not None and current != run.info["tree_hash"]:
+        try:
+            code, changed = lib.changes(run.info["tree_hash"], data)
+        except lib.AgError as error:
+            code, changed = 3, [str(error)]
+        if code == 1:
+            # 평가 뒤 테스트가 만든 새 미추적 파일만 다르다. 평가 대상을 바꾸지 않으므로 통과한다.
+            allowed = changed
+        else:
+            fatal.append(f"평가 시점 트리와 지금 트리가 다르다 (평가 {run.info['tree_hash']} / 지금 {current})")
+
+    if run.isolated:
+        head = lib.head_of(work)
+        if head != run.info["commit"]:
+            fatal.append(f"격리 워크트리 HEAD가 평가 대상 커밋과 다르다: {head} / {run.info['commit']}")
+
+    return {"ok": not fatal and not block, "fatal": fatal, "blocked": block, "changed": changed, "allowed": allowed, "current_hash": current}
+
+
+def report_gate(run: Run, result: dict, decision: str, forced: bool = False, commit: str | None = None) -> None:
+    """게이트 판단을 실행 폴더에 남긴다(감사 기록). 실패해도 흐름은 멈추지 않는다."""
+    record = {
+        "at": now(),
+        "name": run.name,
+        "evaluated": run.evaluated,
+        "verdict": run.verdict,
+        "tree_warning": run.warned,
+        "eval_tree_hash": run.info["tree_hash"],
+        "current_tree_hash": result["current_hash"],
+        "changed": result["changed"],
+        "allowed": result.get("allowed", []),
+        "ok": result["ok"],
+        "fatal": result["fatal"],
+        "blocked": result["blocked"],
+        "forced": forced,
+        "decision": decision,
+    }
+    if commit:
+        record["commit"] = commit
+    try:
+        history = lib.read_json(run.path / "gates.json") or {"gates": []}
+        history.setdefault("gates", []).append(record)
+        lib.write_json(run.path / "gates.json", history)
+    except OSError:
+        pass
+
+
+def print_gate(run: Run, result: dict) -> None:
+    print(f"작업: {run.name}  평가: {run.verdict_label}")
+    for line in result["fatal"]:
+        print(f"  거부: {line}")
+    for line in result["blocked"]:
+        print(f"  주의: {line}")
+    for line in result["changed"]:
+        print(f"  {line}")
+    for line in result.get("allowed", []):
+        print(f"  허용: {line}")
+    if result["ok"]:
+        print(f"  통과: 평가한 트리와 지금 트리가 같다 ({run.info['tree_hash']})")
 
 
 def status() -> int:
@@ -149,9 +264,11 @@ def open_role(command: str, args: list[str]) -> int:
         return 1
     if command == "code" and tool == "codex":
         print("참고: Codex 작업자는 샌드박스 때문에 격리 모드에서 커밋할 수 없다. 격리 작업이면 ag code claude.", flush=True)
+    # 작업자 세션에 도구 이름을 남긴다. `ag report`가 info.json에 적고, 평가자가 같은 도구인지 확인한다.
+    env = {**os.environ, lib.TOOL_ENV: tool}
     if tool == "claude":
-        os.execvp("claude", ["claude", "--agent", role, *args])
-    os.execv(str(BIN / "ag_codex"), [str(BIN / "ag_codex"), role, *args])
+        os.execvpe("claude", ["claude", "--agent", role, *args], env)
+    os.execvpe(str(BIN / "ag_codex"), [str(BIN / "ag_codex"), role, *args], env)
 
 
 def evaluate(args: list[str]) -> int:
@@ -159,9 +276,11 @@ def evaluate(args: list[str]) -> int:
     _, runs = current_runs()
     pending = [run for run in runs if not run.evaluated] or runs
     if not pending:
-        print(f"평가할 작업이 없다. 작업자가 작업 경로에서 ag report를 실행하고 {lib.RUNS}/<작업 이름>/에 brief.md를 저장했는지 확인한다.")
+        print(f"평가할 작업이 없다. 작업자가 작업 경로에서 ag report를 실행하고 {lib.RUNS}/<저장소>/<작업 이름>/에 brief.md를 저장했는지 확인한다.")
         return 1
     run = pending[0]
+    if run.info.get("tool") and run.info["tool"] == tool:
+        print(f"주의: 작업자도 {tool}로 일했다. 같은 도구 평가는 독립 검증이 아니다(등급 2는 다른 도구로).", flush=True)
     print(f"{run.name} 평가 시작 ({tool})", flush=True)
     result = subprocess.run([str(BIN / "ag_check"), tool, str(run.path), *args])
     if result.returncode != 0:
@@ -170,13 +289,47 @@ def evaluate(args: list[str]) -> int:
     return 0
 
 
-def report(args: list[str]) -> int:
+def pick_run(name: str | None, evaluated_only: bool) -> Run | None:
+    _, runs = current_runs()
+    if evaluated_only:
+        runs = [run for run in runs if run.evaluated]
+    if name:
+        runs = [run for run in runs if run.name == name]
+    return runs[0] if runs else None
+
+
+def verify(args: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="ag verify", description="평가한 트리와 지금 트리가 같은지, 판정이 합격인지 확인한다. 통과면 0, 아니면 1.")
+    parser.add_argument("name", nargs="?", help="작업 이름 (없으면 가장 최근 작업)")
+    parser.add_argument("--if-pending", action="store_true", help="게이트할 작업이 없으면 통과한다 (git 훅용)")
+    options = parser.parse_args(args)
+    if common_dir(Path.cwd()) is None:
+        print("git 저장소가 아니다.")
+        return 1
+    run = pick_run(options.name, evaluated_only=True)
+    if run is None:
+        _, runs = current_runs()
+        if not runs:
+            print("검증할 작업 없음 — 통과" if options.if_pending else "검증할 평가가 없다. `ag check`로 평가를 먼저 한다.")
+            return 0 if options.if_pending else 1
+        pending = [item.name for item in runs if not item.evaluated]
+        print(f"평가 전 작업이 있다: {', '.join(pending)}" if pending else "평가가 끝난 작업이 없다.")
+        return 1
+    result = gate(run, Path(run.info["path"]))
+    print_gate(run, result)
+    report_gate(run, result, "verify")
+    return 0 if result["ok"] else 1
+
+
+def report_command(args: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="ag report", description="작업 경로·커밋·트리 해시를 계산해 실행 폴더의 info.json에 저장하고 보고서에 넣을 `## 작업 정보`를 출력한다.")
     parser.add_argument("name", help="작업 이름")
     parser.add_argument("--isolated", action="store_true", help="격리 실행 (워크트리의 모든 변경이 커밋돼 있어야 한다)")
+    parser.add_argument("--tool", choices=lib.TOOLS, help="작업에 쓴 도구 (기본: ag code가 남긴 AG_WORKER_TOOL)")
     options = parser.parse_args(args)
+    tool = options.tool or os.environ.get(lib.TOOL_ENV)
     try:
-        folder, info = lib.record_info(options.name, options.isolated, Path.cwd())
+        folder, info = lib.record_info(options.name, options.isolated, Path.cwd(), tool if tool in lib.TOOLS else None)
     except lib.AgError as error:
         print(f"ag report: {error}", file=sys.stderr)
         return 1
@@ -226,22 +379,41 @@ def merge_isolated(run: Run, work: Path, main_tree: Path) -> bool:
     return True
 
 
-def finish() -> int:
-    common, runs = current_runs()
-    runs = [run for run in runs if run.evaluated]
-    if not runs:
+def finish(args: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="ag finish", description="평가가 끝난 작업을 커밋하거나 squash 머지한다.")
+    parser.add_argument("name", nargs="?", help="작업 이름 (없으면 가장 최근 평가된 작업)")
+    parser.add_argument("--force", action="store_true", help="불합격·보류·트리 경고를 사람이 승인했을 때만 (트리 불일치는 넘을 수 없다)")
+    options, rest = parser.parse_known_args(args)
+    if rest:
+        print(f"모르는 인자: {' '.join(rest)}")
+        return 2
+    if common_dir(Path.cwd()) is None:
+        print("git 저장소가 아니다.")
+        return 1
+    run = pick_run(options.name, evaluated_only=True)
+    if run is None:
         print("마무리할 작업이 없다. 평가가 끝난 작업만 마무리한다 (ag 로 상태 확인).")
         return 1
-    run = runs[0]
-    print(f"작업: {run.name}  평가: {run.verdict_label}")
-    if run.verdict != "합격" or run.warned:
-        print("주의: 평가가 깨끗한 합격이 아니다. 감독관이 승인한 경우에만 계속한다.")
 
     work = Path(run.info["path"])
     # current_runs가 작업 경로의 공통 git 디렉터리가 현재 저장소와 같은 것만 남겼다.
-    done = merge_isolated(run, work, Path(common).parent) if run.isolated else commit_same_tree(run, work)
-    if not done:
+    result = gate(run, work)
+    print_gate(run, result)
+    if result["fatal"]:
+        print("거부: 평가한 트리를 확인할 수 없어 머지하지 않는다. 작업 트리를 평가 시점으로 되돌리거나 다시 평가한다.")
+        report_gate(run, result, "refused-tree", bool(options.force))
         return 1
+    if not result["ok"] and not options.force:
+        print("거부: 깨끗한 합격이 아니다. 감독관이 승인했으면 `ag finish --force`로 진행한다.")
+        report_gate(run, result, "refused-verdict")
+        return 1
+
+    main_tree = Path(lib.common_dir(Path.cwd())).parent
+    done = merge_isolated(run, work, main_tree) if run.isolated else commit_same_tree(run, work)
+    if not done:
+        report_gate(run, result, "cancelled", bool(options.force))
+        return 1
+    report_gate(run, result, "merged" if run.isolated else "committed", bool(options.force), lib.head_of(main_tree))
     (run.path / "done").touch()
     return 0
 
@@ -259,9 +431,21 @@ def main() -> int:
     if command == "check":
         return evaluate(rest)
     if command == "report":
-        return report(rest)
+        return report_command(rest)
     if command == "finish":
-        return finish()
+        return finish(rest)
+    if command == "verify":
+        return verify(rest)
+    if command == "path":
+        if not rest:
+            print("작업 이름이 필요하다: ag path <이름>")
+            return 2
+        try:
+            print(lib.run_dir(rest[0], Path.cwd()))
+        except lib.AgError as error:
+            print(f"ag path: {error}", file=sys.stderr)
+            return 1
+        return 0
     print(f"모르는 명령: {command}\n\n{HELP}")
     return 2
 

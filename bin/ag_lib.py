@@ -12,8 +12,10 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENTS = ROOT / "agents"
-RUNS = Path("/tmp/agent-runs")
-MANIFESTS = Path(os.environ.get("AG_FINGERPRINT_DIR", f"/tmp/ag_fingerprint-{os.getuid()}"))
+# 실행 기록은 사용자 상태 폴더에 둔다. 같은 머신의 다른 사용자와 섞이지 않게 0700으로 만든다.
+STATE = Path(os.environ.get("AG_STATE_HOME") or Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "agents-harness")
+RUNS = STATE / "runs"
+MANIFESTS = Path(os.environ.get("AG_FINGERPRINT_DIR", str(STATE / "fingerprints")))
 GIT_ENV = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
 TOOLS = ("claude", "codex")
 INFO_KEYS = {"name", "isolated", "path", "commit", "tree_hash"}
@@ -22,6 +24,8 @@ INFO_KEYS = {"name", "isolated", "path", "commit", "tree_hash"}
 COMMAND_ROLES = {"plan": "supervisor", "code": "implementer", "check": "evaluator"}
 # 역할 세션에 허용하는 Codex 샌드박스. danger-full-access로는 열지 않는다.
 CODEX_SANDBOXES = ("read-only", "workspace-write")
+# 작업자 세션에 도구 이름을 남겨, 평가자가 같은 도구인지 스스로 알 수 있게 한다.
+TOOL_ENV = "AG_WORKER_TOOL"
 
 
 class AgError(Exception):
@@ -90,16 +94,21 @@ def manifest(root: Path) -> dict:
 
 
 def snapshot(directory: Path) -> tuple[str, dict]:
-    """HEAD, 추적 파일 변경, 무시되지 않은 미추적 파일을 해시 하나로 만들고 해시별 파일 목록을 남긴다(쓸 수 없으면 건너뛴다)."""
+    """HEAD, 추적 파일 변경, 무시되지 않은 미추적 파일을 해시 하나로 만들고 해시별 파일 목록을 남긴다(쓸 수 없으면 건너뛴다).
+
+    해시는 파일 내용과 모드만 본다. stage 여부(추적 변경 T / 미추적 U)는 세션 사이에 바뀌어도 같은 상태이므로
+    해시 입력에서 빼고, 바뀐 경로 분류에만 쓴다.
+    """
     data = manifest(Path(git(directory, "rev-parse", "--show-toplevel")))
+    stable = {"head": data["head"], "entries": {path: entry[1:] for path, entry in data["entries"].items()}}
     text = json.dumps(data, sort_keys=True)
-    value = hashlib.sha256(text.encode()).hexdigest()[:40]
+    value = hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()[:40]
     saved = MANIFESTS / value
     try:
-        MANIFESTS.mkdir(mode=0o700, parents=True, exist_ok=True)
+        ensure_dir(MANIFESTS)
         # 파일 이름이 내용의 해시라 이미 있으면 같은 내용이다.
         if not saved.exists():
-            saved.write_text(text, encoding="utf-8")
+            write_private(saved, text)
     except OSError:
         pass
     return value, data
@@ -120,7 +129,8 @@ def changes(old_hash: str, data: dict) -> tuple[int, list[str]]:
         code = 2
     before, after = old["entries"], data["entries"]
     for path in sorted(before.keys() | after.keys()):
-        if before.get(path) == after.get(path):
+        if path in before and path in after and before[path][1:] == after[path][1:]:
+            # 모드와 내용이 같다. stage 여부만 다른 경우도 여기에 온다.
             continue
         if path not in before and after[path][0] == "U":
             lines.append(f"새 미추적 파일: {path}")
@@ -155,12 +165,55 @@ def parse_verdict(evaluation: str) -> str | None:
     return match.group(1) if match else None
 
 
-# 실행 폴더: /tmp/agent-runs/<작업 이름>/{brief.md, report.md, info.json, evaluation.md, evaluation.json, done}
+ANNOTATION = re.compile(r"\s+[(\[]\s*(?:신규|새 파일|수정|삭제|new|added|modified|deleted)\s*[)\]]\s*$", re.I)
+EMPTY_ITEM = {"없음", "없슴", "-", "none", "n/a"}
 
-def run_dir(name: str) -> Path:
+
+def file_list(text: str) -> list[str]:
+    """보고서 `## 변경 파일`의 항목을 경로로 읽는다. `-`·`*`·`+` 불릿과 백틱, `(신규)` 같은 꼬리표를 받아준다."""
+    block = section(text, "변경 파일") or ""
+    paths: list[str] = []
+    for line in block.splitlines():
+        match = re.match(r"^\s*[-*+]\s+(.*)$", line)
+        if not match:
+            continue
+        item = ANNOTATION.sub("", match.group(1).strip()).strip().strip("`").strip()
+        if not item or item.lower() in EMPTY_ITEM or item in paths:
+            continue
+        if item.startswith("/") or ".." in Path(item).parts:
+            raise AgError(f"보고서의 변경 파일은 저장소 안 상대 경로여야 한다: {item}")
+        paths.append(item)
+    return paths
+
+
+# 실행 폴더: <상태 폴더>/runs/<저장소 키>/<작업 이름>/{brief.md, report.md, info.json, ...}
+# 같은 작업 이름을 쓰는 다른 저장소(또는 다른 사람)와 섞이지 않게 저장소별로 나눈다.
+
+def repo_root(directory: Path) -> Path:
+    return Path(git(directory, "rev-parse", "--show-toplevel"))
+
+
+def repo_identity(directory: Path) -> Path:
+    """저장소 하나를 가리키는 경로. 연결된 워크트리에서 불러도 같은 저장소로 본다."""
+    common = Path(git(directory, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    return common.parent if common.name == ".git" else common
+
+
+def repo_key(directory: Path) -> str:
+    """저장소 경로에서 만든 폴더 이름. `<저장소 이름>-<경로 해시 8자>`라 읽기도 쉽고 충돌도 없다."""
+    root = repo_identity(directory).resolve()
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", root.name).strip("-.")[:32] or "repo"
+    return f"{slug}-{hashlib.sha256(os.fsencode(str(root))).hexdigest()[:8]}"
+
+
+def runs_root(directory: Path) -> Path:
+    return RUNS / repo_key(directory)
+
+
+def run_dir(name: str, directory: Path) -> Path:
     if not re.fullmatch(r"\w[\w.-]*", name):
         raise AgError(f"작업 이름에는 글자, 숫자, `-`, `.`, `_`만 쓴다: {name}")
-    return RUNS / name
+    return runs_root(directory) / name
 
 
 def eval_path(work: Path) -> Path:
@@ -176,18 +229,44 @@ def read_json(path: Path) -> dict | None:
 
 
 def write_json(path: Path, data: dict) -> None:
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_private(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
 
-def record_info(name: str, isolated: bool, directory: Path) -> tuple[Path, dict]:
+def ensure_dir(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        path.chmod(0o700)
+    except OSError:
+        pass
+    return path
+
+
+def write_private(path: Path, text: str) -> None:
+    """지시서·보고서·평가에는 저장소 내용이 들어간다. 같은 머신의 다른 사용자가 읽지 못하게 0600으로 쓴다."""
+    ensure_dir(path.parent)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as file:
+        file.write(text)
+
+
+def record_info(name: str, isolated: bool, directory: Path, tool: str | None = None) -> tuple[Path, dict]:
     """작업 경로, 커밋, 트리 해시를 직접 계산해 실행 폴더의 info.json에 남긴다."""
-    folder = run_dir(name)
-    root = Path(git(directory, "rev-parse", "--show-toplevel"))
+    root = repo_root(directory)
+    folder = run_dir(name, root)
     tree_hash, data = snapshot(root)
     if isolated and data["entries"]:
         raise AgError("격리 작업인데 커밋 안 된 변경이 있다. 모두 커밋한 뒤 다시 실행한다.")
-    info = {"name": name, "isolated": isolated, "path": str(root), "commit": head_of(root) if isolated else None, "tree_hash": tree_hash}
-    folder.mkdir(parents=True, exist_ok=True)
+    info = {
+        "name": name,
+        "isolated": isolated,
+        "path": str(root),
+        "commit": head_of(root) if isolated else None,
+        "tree_hash": tree_hash,
+        "repo": repo_key(root),
+    }
+    if tool:
+        info["tool"] = tool
+    ensure_dir(folder)
     write_json(folder / "info.json", info)
     return folder, info
 

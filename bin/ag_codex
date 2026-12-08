@@ -16,13 +16,16 @@ def main() -> None:
     except lib.AgError as error:
         sys.exit(f"ag_codex: {error}")
     extra = sys.argv[2:]
+    # 모델 이름은 모델 피커에서 빠지면 썩는다. frontmatter 값을 기본으로 쓰고, 새 모델이 나오면
+    # AG_CODEX_MODEL(또는 뒤에 붙이는 `-m`)로 코드 수정 없이 바꾼다.
+    model = os.environ.get("AG_CODEX_MODEL") or role.codex_model
     # `exec` 하위 명령은 자기 뒤에 온 옵션만 적용하므로 역할 옵션을 그 뒤에 둔다.
     command = extra[:1] if extra[:1] == ["exec"] else []
     os.execvp("codex", [
         "codex",
         *command,
         # 모델은 설정 값으로 넘겨 사용자가 붙인 `-m`이 우선하게 한다.
-        "-c", f"model={json.dumps(role.codex_model)}",
+        "-c", f"model={json.dumps(model)}",
         "-c", f"developer_instructions={json.dumps(role.body, ensure_ascii=False)}",
         "-c", "agents.enabled=false",
         "-s", role.codex_sandbox,

@@ -44,19 +44,29 @@ def prepare_isolated(work: Path, commit: str | None, setup: str | None) -> Path:
 
 
 def run_evaluator(tool: str, path: Path, prompt: str, model: str | None, run_dir: Path) -> str:
+    """지시서는 argv가 아니라 표준입력으로 넘긴다. 긴 지시서에서 `Argument list too long`으로 죽지 않게."""
     if tool == "claude":
         command = ["claude", "--agent", ROLE, "-p", "--settings", json.dumps(CLAUDE_SETTINGS)]
         command += ["--model", model] if model else []
-        result = subprocess.run([*command, prompt], cwd=path, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        try:
+            result = subprocess.run([*command], input=prompt, cwd=path, capture_output=True, text=True)
+        except OSError as error:
+            fail(f"claude를 실행하지 못했다: {error}")
         if result.returncode != 0:
             fail(f"claude 실패: {result.stderr.strip()}")
         return result.stdout
 
     output = run_dir / "evaluation.codex.tmp"
+    # `codex exec -`는 프롬프트를 표준입력에서 읽는다.
     command = [str(BIN / "ag_codex"), ROLE, "exec", "-C", str(path), "-o", str(output)]
     command += ["-m", model] if model else []
+    command.append("-")
     # 진행 로그는 stderr로 보내고 stdout에는 최종 보고서만 한 번 남긴다.
-    if subprocess.run([*command, prompt], stdin=subprocess.DEVNULL, stdout=sys.stderr).returncode != 0:
+    try:
+        result = subprocess.run(command, input=prompt, stdout=sys.stderr, text=True)
+    except OSError as error:
+        fail(f"codex를 실행하지 못했다: {error}")
+    if result.returncode != 0:
         fail("codex 실패")
     text = output.read_text(encoding="utf-8")
     output.unlink()
@@ -116,7 +126,7 @@ def evaluate(tool: str, run_dir: Path, setup: str | None, model: str | None) -> 
     verdict = lib.parse_verdict(evaluation)
 
     text = f"{evaluation.rstrip()}\n\n" + "\n".join(lines) + "\n"
-    (run_dir / "evaluation.md").write_text(text, encoding="utf-8")
+    lib.write_private(run_dir / "evaluation.md", text)
     lib.write_json(run_dir / "evaluation.json", {
         "verdict": verdict,
         "tree_warning": warning,

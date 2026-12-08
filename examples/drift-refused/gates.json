@@ -1,0 +1,23 @@
+{
+  "gates": [
+    {
+      "at": "2026-12-08T16:40:36+09:00",
+      "name": "answer",
+      "evaluated": true,
+      "verdict": "합격",
+      "tree_warning": false,
+      "eval_tree_hash": "162b11f9bab3d0718ac611aaf739ca103d92dd54",
+      "current_tree_hash": "7778fc0a08eca9f52d88f93e802ccd4936acbb2a",
+      "changed": [
+        "변경: answer.js"
+      ],
+      "ok": false,
+      "fatal": [
+        "평가 시점 트리와 지금 트리가 다르다 (평가 162b11f9bab3d0718ac611aaf739ca103d92dd54 / 지금 7778fc0a08eca9f52d88f93e802ccd4936acbb2a)"
+      ],
+      "blocked": [],
+      "forced": true,
+      "decision": "refused-tree"
+    }
+  ]
+}
